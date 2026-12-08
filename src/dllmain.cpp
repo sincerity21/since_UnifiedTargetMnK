@@ -1,4 +1,4 @@
-// UnifiedTargetMnK v1.1.0 — Native Win64 C++ mod for Ace Combat 7: Skies Unknown.
+// UnifiedTargetMnK v1.1.0 by sincerity2103 — Native Win64 C++ mod for Ace Combat 7: Skies Unknown.
 //
 // Combines Change Target (tap) and Highlight/Track Target (hold) onto a single
 // Mouse & Keyboard key — matching gamepad Y/Triangle, Ace Combat 6, and Ace Combat 8.
@@ -44,6 +44,7 @@
 namespace {
 
 constexpr const char* kVersion = "1.1.0";
+constexpr const char* kAuthor  = "sincerity2103";
 
 using FnBindKeys = void(__fastcall*)(
     void*    options,
@@ -677,7 +678,7 @@ int __stdcall UnifiedTargetMnK_Init() {
 
     InitPaths(g_State.selfModule);
     OpenLog();
-    LogInfo("=== UnifiedTargetMnK v%s initializing ===", kVersion);
+    LogInfo("=== UnifiedTargetMnK v%s by %s initializing ===", kVersion, kAuthor);
 
     if (LoadConfigFromDisk()) {
         LogInfo("Loaded UnifiedTargetMnK.ini.");
