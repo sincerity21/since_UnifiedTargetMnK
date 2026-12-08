@@ -31,12 +31,8 @@ A lightweight native Win64 C++ mod (with a thin UE4SS v3 Lua shim) for *Ace Comb
      Scripts\
        main.lua
    ```
-2. If your UE4SS setup uses `mods.txt` in addition to `enabled.txt`, add:
-   ```ini
-   UnifiedTargetMnK : 1
-   ```
-3. In AC7's **Options → Key Assign**, bind **Change Target** to your preferred key (e.g. Right Mouse Button). Leave **Track Target** unbound or on a backup key (see `KeepSeparateTrackKey`).
-4. Verify `UnifiedTargetMnK.log` shows `Installed 4 hooks` and `BindKeys[Mouse]` / `BindKeys[Keyboard]` mirroring your Change Target key onto `INP_CameraTrackTarget`.
+2. In AC7's **Options → Key Assign**, bind **Change Target** to your preferred key (e.g. Right Mouse Button). Leave **Track Target** unbound or on a backup key (see `KeepSeparateTrackKey`).
+3. Verify `UnifiedTargetMnK.log` shows `Installed 4 hooks` and `BindKeys[Mouse]` / `BindKeys[Keyboard]` mirroring your Change Target key onto `INP_CameraTrackTarget`.
 
 ## Configuration (`UnifiedTargetMnK.ini`)
 
