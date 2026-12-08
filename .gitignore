@@ -4,6 +4,7 @@ dist/
 *.dll
 *.exe
 *.obj
+*.res
 *.lib
 *.exp
 *.pdb
