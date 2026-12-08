@@ -1,0 +1,21 @@
+# Build & staged binary output
+build/
+dist/
+*.dll
+*.exe
+*.obj
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.zip
+
+# Runtime log output
+UnifiedTargetMnK.log
+*.log
+
+# Editor / OS
+.vs/
+.vscode/
+.DS_Store
+Thumbs.db

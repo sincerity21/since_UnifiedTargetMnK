@@ -1,0 +1,11 @@
+LIBRARY UnifiedTargetMnK
+EXPORTS
+    luaopen_UnifiedTargetMnK
+    lua_UnifiedTargetMnK_Sync
+    lua_UnifiedTargetMnK_Reload
+    lua_UnifiedTargetMnK_Status
+    UnifiedTargetMnK_Init
+    UnifiedTargetMnK_Shutdown
+    UnifiedTargetMnK_Sync
+    UnifiedTargetMnK_Reload
+    UnifiedTargetMnK_GetStatus
