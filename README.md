@@ -7,12 +7,13 @@ A lightweight native Win64 C++ mod (with a thin UE4SS v3 Lua shim) for *Ace Comb
 
 ## Features
 
-- **Uses AC7's native tap-vs-hold pipeline:** On gamepad, AC7 already binds `Gamepad_FaceButton_Top` to both `INP_TrackTarget` (Action) and `INP_CameraTrackTarget` (Axis, `Scale = 1.0`). Both `UTargetSelectionComponent::SwitchTarget` (`0x004C90B0`) and `UCameraFocusTargetComponent` (`0x0042119A`) already share `SelectTargetTimeLimit` (`+0x1E0`) with zero gamepad-vs-M&K branching.
+- **Uses AC7's native tap-vs-hold pipeline:** On gamepad, AC7 already binds `Gamepad_FaceButton_Top` to both `INP_TrackTarget` (Action) and `INP_CameraTrackTarget` (Axis, `Scale = 1.0`). Mirroring the M&K **Change Target** key onto `INP_CameraTrackTarget` reuses the exact same `UTargetSelectionComponent::SwitchTarget` (`0x004C90B0`) and `UCameraFocusTargetComponent` (`0x00420170`) pipeline with zero gamepad-vs-M&K branching.
+- **Fixes AC7's mouse double-click drop bug (`FixMouseDoubleClickDrop = 1`):** AC7 creates its window with `CS_DBLCLKS`, locks the cursor in flight, and registers a custom mouse-button callback (`[FWindowsApplication+0x350]` → `CKM::SetMouseButton` @ `0x02176AE0`), but `FWindowsApplication::ProcessDeferredMessage` (`0x00A863F0`) invokes it only on `WM_*BUTTONDOWN`/`WM_*BUTTONUP` and **omits it on `WM_*BUTTONDBLCLK` (`0x0203`/`0x0206`/`0x0209`/`0x020D`)**. Without this fix, rapidly tapping a mouse button (e.g. Right Mouse Button) and immediately holding to highlight drops the press whenever it lands within Windows' double-click window (~500 ms). The fix preserves normal Slate `OnMouseDoubleClick` events for menus while restoring the missed button-down callback.
 - **Follows your in-game keybinds automatically:** Just bind **Change Target** normally in AC7's *Options → Key Assign* (e.g. Right Mouse Button, `Tab`, `Q`, mouse buttons, keyboard keys, or mixed primary + secondary). Updates **instantly** when you confirm in Options — even mid-mission.
 - **Clean save file:** Never writes duplicate keys into `ACE7Save.sav`; uninstalling cleanly restores vanilla separate bindings.
-- **Optional custom hold delay:** Leaves AC7's stock `SelectTargetTimeLimit` untouched by default (`HoldThresholdSeconds = 0`), or lets you tune it (e.g. `0.25`s) and reload live mid-mission.
+- **Synchronized custom hold delay:** Leaves AC7's stock thresholds untouched by default (`HoldThresholdSeconds = 0`: `0.25s` focus lock-on / `0.50s` switch-cancel), or lets you set a single threshold (e.g. `0.20`s or `0.25`s) applied to **both** `SelectTargetTimeLimit` (`+0x1E0`) and `UCameraFocusTargetComponent`'s hardcoded `0.25s` gate (`0x004202BC`), reloadable live mid-mission.
 - **Keep or disable the separate Track Target key:** Toggle `KeepSeparateTrackKey` (`1` = keep e.g. `Mouse5` working as a backup, `0` = ignore it).
-- **Minimal, zero-overlap footprint:** Only **2** verified hooks (`0x00600210`, `0x00822A10`), zero overlap with `TrueOrdnance`, `AutoSpw`, `CustomSPW`, or `PlaneDisabler`, static CRT (`/MT`), imports **only `KERNEL32.dll`**, live readable `UnifiedTargetMnK.log` (`_SH_DENYWR`).
+- **Minimal, zero-overlap footprint:** **4** verified hooks (`0x00420170`, `0x00600210`, `0x00822A10`, `0x00A863F0`), strict W^X trampoline pool (never `RWX`), zero overlap with `TrueOrdnance`, `AutoSpw`, `CustomSPW`, or `PlaneDisabler`, static CRT (`/MT`), imports **only `KERNEL32.dll`**, live readable `UnifiedTargetMnK.log` (`_SH_DENYWR`).
 
 ## Requirements
 
@@ -35,7 +36,7 @@ A lightweight native Win64 C++ mod (with a thin UE4SS v3 Lua shim) for *Ace Comb
    UnifiedTargetMnK : 1
    ```
 3. In AC7's **Options → Key Assign**, bind **Change Target** to your preferred key (e.g. Right Mouse Button). Leave **Track Target** unbound or on a backup key (see `KeepSeparateTrackKey`).
-4. Verify `UnifiedTargetMnK.log` shows `Installed 2 hooks` and `BindKeys[Mouse]` / `BindKeys[Keyboard]` mirroring your Change Target key onto `INP_CameraTrackTarget`.
+4. Verify `UnifiedTargetMnK.log` shows `Installed 4 hooks` and `BindKeys[Mouse]` / `BindKeys[Keyboard]` mirroring your Change Target key onto `INP_CameraTrackTarget`.
 
 ## Configuration (`UnifiedTargetMnK.ini`)
 
@@ -52,9 +53,16 @@ KeepSeparateTrackKey = 1
 ; 0 = mirror only the primary Change Target keybind (secondary stays tap-to-switch only).
 IncludeSecondaryKey = 1
 
-; Optional tap-vs-hold threshold override in seconds (TargetSelectionComponent::SelectTargetTimeLimit,
-; shared by both SwitchTarget release and CameraFocusTarget lock-on).
-; 0 = keep AC7's stock threshold (default). Recommended custom range: 0.15 to 0.40 (clamped 0.05..2.00).
+; 1 = fix AC7's engine bug that drops CKM mouse button presses on WM_*BUTTONDBLCLK
+;     (rapidly tapping a mouse button and holding within Windows' double-click window
+;     otherwise ignores every 2nd click and misses hold-to-highlight).
+; 0 = keep vanilla AC7 double-click behavior.
+FixMouseDoubleClickDrop = 1
+
+; Optional tap-vs-hold threshold override in seconds.
+; Synchronizes BOTH SwitchTarget release-cancel (SelectTargetTimeLimit, stock 0.50s)
+; AND standard 3rd-person/Cockpit/HUD focus-camera lock-on (hardcoded stock 0.25s).
+; 0 = keep AC7's stock thresholds (0.25s focus / 0.50s switch). Recommended: 0.15 to 0.30 (clamped 0.05..2.00).
 HoldThresholdSeconds = 0
 
 ; 1 = log mirrored keybind details and stock hold threshold to UnifiedTargetMnK.log.
@@ -66,17 +74,19 @@ VerboseLogging = 1
 | Command | Description |
 | --- | --- |
 | `unifiedtarget_reload` | Reload `UnifiedTargetMnK.ini` and rebuild M&K keybindings live (also updates/restores `HoldThresholdSeconds`). |
-| `unifiedtarget_status` | Write active hook count, mirrored `SwitchTarget`/`TrackTarget` key names, and observed stock hold threshold to `UnifiedTargetMnK.log`. |
+| `unifiedtarget_status` | Write active hook count, mirrored `SwitchTarget`/`TrackTarget` key names, recovered `WM_*BUTTONDBLCLK` count, and observed stock hold threshold to `UnifiedTargetMnK.log`. |
 
 ## Technical Notes
 
 | Hook | RVA | Size | Role |
 | --- | --- | --- | --- |
 | `Options_BindKeys` | `0x00600210` | `15` B (RIP-independent) | When binding slot `0x12` (`INP_CameraTrackTarget`), mirrors `FOptionsSaveData::SwitchTargetKey` (`+0x23`) and optional `SwitchTargetKey2` (`+0x50`) through AC7's own `BindKeys` routine with full `FKey` / `TSharedPtr<FKeyDetails>` refcounting. |
-| `APlayerPlane_OnTrackPressed` | `0x00822A10` | `32` B (full leaf check) | Captures stock `UTargetSelectionComponent::SelectTargetTimeLimit` (`+0x1E0`) before optionally applying or restoring `HoldThresholdSeconds`, then resets `HoldTimer` (`+0x360 = 0.0f`). |
+| `APlayerPlane_OnTrackPressed` | `0x00822A10` | `32` B (full leaf check) | Captures stock `UTargetSelectionComponent::SelectTargetTimeLimit` (`+0x1E0`, observed `0.500s`) before optionally applying or restoring `HoldThresholdSeconds`, then resets `HoldTimer` (`+0x360 = 0.0f`). |
+| `WinApp_ProcessDeferredMessage` | `0x00A863F0` | `16` B (RIP-independent) | After calling the original handler (preserving Slate `OnMouseDoubleClick`), invokes `[this+0x350]` (`CustomMouseButtonDelegate` → `CKM::SetMouseButton(btn, true)`) for accepted `WM_{L,R,M,X}BUTTONDBLCLK` messages that AC7's `0x00A86CBB` branch omitted. |
+| `UCameraFocusTarget_Tick` | `0x00420170` | `19` B (RIP-independent) | Applies live-reloaded `HoldThresholdSeconds` to `SelectTargetTimeLimit` and drives `focusHoldTimer` (`+0x10C`) so standard 3rd-person (`0x0041F27D`), Cockpit/HUD (`0x00424EFB` / `0x0042498A`), and FOV zoom (`0x004270B9`) honor custom hold thresholds instead of the hardcoded `0.25s` constant at `0x004202BC`. |
 
-- Note on the focus-target kill/tracking helper (`0x004201CE`): its secondary hold timer uses a separate constant (`0.25s`, `1.5s` post-kill); the main camera swing (`UCameraFocusTargetComponent` @ `0x0042119A`) and release switch gate (`SwitchTarget` @ `0x004C90B0`) both read `SelectTargetTimeLimit` (`+0x1E0`).
-- Zero integrity checksums cover `UInputSettings` / `ActionMappings` / `AxisMappings` (no `RequestExit` calls in `0x5F0000..0x640000`).
+- Base camera `UpdateTrackTarget` (`0x00421110`, fallback path invoked from `0x00424D87`) reads `SelectTargetTimeLimit` (`+0x1E0`) directly, which is already kept synchronized by hooks #2 and #4.
+- Zero integrity checksums cover `UInputSettings`, `ActionMappings`, `AxisMappings`, `FWindowsApplication`, or `UCameraFocusTargetComponent`.
 
 ## Building from Source
 

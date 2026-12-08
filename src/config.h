@@ -16,11 +16,84 @@ static constexpr float kMinHoldThreshold = 0.05f;
 static constexpr float kMaxHoldThreshold = 2.00f;
 
 struct Config {
-    bool  enabled              = true;
-    bool  keepSeparateTrackKey = true;
-    bool  includeSecondaryKey  = true;
-    float holdThresholdSeconds = 0.0f; // 0.0f = keep AC7 stock SelectTargetTimeLimit
-    bool  verboseLogging       = true;
+    bool  enabled                 = true;
+    bool  keepSeparateTrackKey    = true;
+    bool  includeSecondaryKey     = true;
+    bool  fixMouseDoubleClickDrop = true; // Fix AC7 omitting CKM mouse-down callback on WM_*BUTTONDBLCLK
+    float holdThresholdSeconds    = 0.0f; // 0.0f = keep AC7 stock thresholds (0.25s focus / 0.50s switch)
+    bool  verboseLogging          = true;
+};
+
+// Maps Win32 WM_*BUTTONDBLCLK messages to UE4 EMouseButtons::Type, matching
+// FWindowsApplication::ProcessDeferredMessage (0x00A86C60..0x00A86CB8).
+// Returns -1 for any message other than WM_{L,R,M,X}BUTTONDBLCLK.
+inline int MapDoubleClickToMouseButton(std::uint32_t msg, std::uint64_t wParam) {
+    switch (msg) {
+        case 0x0203u: return 0; // WM_LBUTTONDBLCLK -> EMouseButtons::Left
+        case 0x0209u: return 1; // WM_MBUTTONDBLCLK -> EMouseButtons::Middle
+        case 0x0206u: return 2; // WM_RBUTTONDBLCLK -> EMouseButtons::Right
+        case 0x020Du:           // WM_XBUTTONDBLCLK -> Thumb01 (XBUTTON1=1) / Thumb02 (XBUTTON2=2)
+            return (((wParam >> 16) & 1u) != 0u) ? 3 : 4;
+        default:
+            return -1;
+    }
+}
+
+// Drives UCameraFocusTargetComponent::focusHoldTimer (+0x10C) around its hardcoded 0.25f gate
+// (0x004202BC) without patching shared .rdata constants.
+// AC7 Tick semantics (0x00420273..0x004202C4):
+//   - If axis > 1e-8 (and camera input enabled & unpaused):  +0x10C = old + dt; transition if > 0.25f
+//   - Otherwise:                                             +0x10C = 0.0f
+//   - ResetFocusTarget (0x00420130) sets +0x10C = 0.0f between ticks.
+struct FocusHoldTracker {
+    const void* lastComp  = nullptr;
+    float       trueTimer = 0.0f;
+    bool        wasCustom = false;
+
+    void Reset() {
+        lastComp  = nullptr;
+        trueTimer = 0.0f;
+        wasCustom = false;
+    }
+
+    // Prepares sentinel value to write to *pHoldTimer before calling orig TickComponent.
+    // Returns candidate timer to pass to EndTick() if active, and sets outSentinel.
+    bool BeginTick(const void* comp, float curTimer, float dt, float desiredHold, float* outSentinel, float* outCandidate) {
+        if (!comp || !(desiredHold > 0.0f) || !(dt >= 0.0f && dt < 100.0f)) {
+            if (comp != lastComp) {
+                lastComp = comp;
+                trueTimer = 0.0f;
+            }
+            wasCustom = false;
+            return false;
+        }
+        if (comp != lastComp) {
+            lastComp  = comp;
+            trueTimer = (curTimer > 0.0f) ? curTimer : 0.0f;
+        } else if (!wasCustom) {
+            trueTimer = (curTimer > 0.0f) ? curTimer : 0.0f;
+        } else if (curTimer == 0.0f) {
+            // ResetFocusTarget or inactive previous tick cleared +0x10C.
+            trueTimer = 0.0f;
+        }
+        wasCustom = true;
+        const float candidate = trueTimer + dt;
+        // Choose sentinel such that (sentinel + dt) is strictly non-zero and crosses 0.25f
+        // if and only if (candidate > desiredHold).
+        *outSentinel  = (candidate > desiredHold) ? 1.25f : (-2.0f - dt);
+        *outCandidate = candidate;
+        return true;
+    }
+
+    // Reconciles *pHoldTimer after orig TickComponent returns; returns clean value to restore.
+    float EndTick(float postTimer, float candidate) {
+        if (postTimer == 0.0f) {
+            trueTimer = 0.0f;
+            return 0.0f;
+        }
+        trueTimer = candidate;
+        return candidate;
+    }
 };
 
 struct MirrorPlan {
@@ -188,6 +261,8 @@ inline Config ParseIniText(const std::string& text) {
             cfg.keepSeparateTrackKey = detail::ParseBool(val, cfg.keepSeparateTrackKey);
         } else if (key == "includesecondarykey") {
             cfg.includeSecondaryKey = detail::ParseBool(val, cfg.includeSecondaryKey);
+        } else if (key == "fixmousedoubleclickdrop") {
+            cfg.fixMouseDoubleClickDrop = detail::ParseBool(val, cfg.fixMouseDoubleClickDrop);
         } else if (key == "holdthresholdseconds") {
             cfg.holdThresholdSeconds = ClampHoldThreshold(detail::ParseFloat(val, cfg.holdThresholdSeconds));
         } else if (key == "verboselogging") {

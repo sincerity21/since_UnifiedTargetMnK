@@ -31,6 +31,7 @@ void TestDefaultsAndIniParsing() {
     CHECK(def.enabled == true);
     CHECK(def.keepSeparateTrackKey == true);
     CHECK(def.includeSecondaryKey == true);
+    CHECK(def.fixMouseDoubleClickDrop == true);
     CHECK(def.holdThresholdSeconds == 0.0f);
     CHECK(def.verboseLogging == true);
 
@@ -41,6 +42,7 @@ void TestDefaultsAndIniParsing() {
         "Enabled = 1 ; inline comment\n"
         "KeepSeparateTrackKey = false\n"
         "IncludeSecondaryKey = 0 # hash comment\n"
+        "FixMouseDoubleClickDrop = off\n"
         "HoldThresholdSeconds = 0.25\n"
         "VerboseLogging = no\n"
         "[OtherSection]\n"
@@ -49,6 +51,7 @@ void TestDefaultsAndIniParsing() {
     CHECK(parsed.enabled == true);
     CHECK(parsed.keepSeparateTrackKey == false);
     CHECK(parsed.includeSecondaryKey == false);
+    CHECK(parsed.fixMouseDoubleClickDrop == false);
     CHECK(std::fabs(parsed.holdThresholdSeconds - 0.25f) < 1e-5f);
     CHECK(parsed.verboseLogging == false);
 
@@ -149,6 +152,90 @@ void TestMirrorPlanAllCases() {
     ++g_Passed;
 }
 
+void TestDoubleClickMappingAndFocusTracker() {
+    const char* kTestName = "DoubleClickMappingAndFocusTracker";
+
+    // EMouseButtons::Type mapping for WM_*BUTTONDBLCLK (matches 0x00A86C60..0x00A86CB8).
+    CHECK(utm::MapDoubleClickToMouseButton(0x0203u, 0u) == 0); // WM_LBUTTONDBLCLK -> Left
+    CHECK(utm::MapDoubleClickToMouseButton(0x0209u, 0u) == 1); // WM_MBUTTONDBLCLK -> Middle
+    CHECK(utm::MapDoubleClickToMouseButton(0x0206u, 0u) == 2); // WM_RBUTTONDBLCLK -> Right
+    CHECK(utm::MapDoubleClickToMouseButton(0x020Du, 0x00010000ull) == 3); // XBUTTON1 -> Thumb01
+    CHECK(utm::MapDoubleClickToMouseButton(0x020Du, 0x00020000ull) == 4); // XBUTTON2 -> Thumb02
+    CHECK(utm::MapDoubleClickToMouseButton(0x0204u, 0u) == -1); // WM_RBUTTONDOWN ignored
+    CHECK(utm::MapDoubleClickToMouseButton(0x0205u, 0u) == -1); // WM_RBUTTONUP ignored
+    CHECK(utm::MapDoubleClickToMouseButton(0x0200u, 0u) == -1); // WM_MOUSEMOVE ignored
+
+    // FocusHoldTracker: simulate UCameraFocusTargetComponent::Tick (+0x10C vs hardcoded 0.25f).
+    const int dummyCompA = 1;
+    const int dummyCompB = 2;
+    auto simTick = [](utm::FocusHoldTracker& tr, const void* comp, float& timer, float dt, float desired, bool axisDown) -> bool {
+        float sentinel = 0.0f, candidate = 0.0f;
+        const bool driving = tr.BeginTick(comp, timer, dt, desired, &sentinel, &candidate);
+        if (driving) {
+            timer = sentinel;
+        }
+        bool triggered = false;
+        if (axisDown) {
+            timer += dt;
+            triggered = (timer > ac7::kFocus_StockHoldSeconds);
+        } else {
+            timer = 0.0f;
+        }
+        if (driving) {
+            timer = tr.EndTick(timer, candidate);
+        }
+        return triggered;
+    };
+
+    // Faster-than-stock override (0.12s < 0.25s).
+    {
+        utm::FocusHoldTracker tr;
+        float timer = 0.0f;
+        CHECK(!simTick(tr, &dummyCompA, timer, 0.05f, 0.12f, true));
+        CHECK(std::fabs(timer - 0.05f) < 1e-5f);
+        CHECK(!simTick(tr, &dummyCompA, timer, 0.05f, 0.12f, true));
+        CHECK(std::fabs(timer - 0.10f) < 1e-5f);
+        CHECK(simTick(tr, &dummyCompA, timer, 0.05f, 0.12f, true));
+        CHECK(std::fabs(timer - 0.15f) < 1e-5f);
+        // Release resets cleanly to 0.
+        CHECK(!simTick(tr, &dummyCompA, timer, 0.016f, 0.12f, false));
+        CHECK(timer == 0.0f);
+    }
+
+    // Slower-than-stock override (0.40s > 0.25s), including a large 0.30s lag spike.
+    {
+        utm::FocusHoldTracker tr;
+        float timer = 0.0f;
+        CHECK(!simTick(tr, &dummyCompA, timer, 0.30f, 0.40f, true));
+        CHECK(std::fabs(timer - 0.30f) < 1e-5f);
+        CHECK(simTick(tr, &dummyCompA, timer, 0.15f, 0.40f, true));
+        CHECK(std::fabs(timer - 0.45f) < 1e-5f);
+        // External ResetFocusTarget zeroes timer between ticks.
+        timer = 0.0f;
+        CHECK(!simTick(tr, &dummyCompA, timer, 0.05f, 0.40f, true));
+        CHECK(std::fabs(timer - 0.05f) < 1e-5f);
+    }
+
+    // Zero-dt tick, component switch, and stock passthrough (desired == 0).
+    {
+        utm::FocusHoldTracker tr;
+        float timer = 0.0f;
+        CHECK(!simTick(tr, &dummyCompA, timer, 0.0f, 0.15f, true));
+        CHECK(timer == 0.0f);
+        CHECK(!simTick(tr, &dummyCompA, timer, 0.10f, 0.15f, true));
+        // Switch component pointer with zero timer -> starts fresh.
+        float timerB = 0.0f;
+        CHECK(!simTick(tr, &dummyCompB, timerB, 0.10f, 0.15f, true));
+        CHECK(std::fabs(timerB - 0.10f) < 1e-5f);
+        // Stock passthrough (0.0f) uses hardcoded 0.25f directly.
+        float timerS = 0.0f;
+        CHECK(!simTick(tr, &dummyCompB, timerS, 0.20f, 0.0f, true));
+        CHECK(simTick(tr, &dummyCompB, timerS, 0.10f, 0.0f, true));
+    }
+
+    ++g_Passed;
+}
+
 void TestReferenceImage(const char* path) {
     const char* kTestName = "ReferenceImageCheck";
     std::ifstream ifs(path, std::ios::in | std::ios::binary | std::ios::ate);
@@ -169,10 +256,16 @@ void TestReferenceImage(const char* path) {
         ac7::kPrologue_BindKeys, sizeof(ac7::kPrologue_BindKeys)) == 0);
     CHECK(std::memcmp(img.data() + ac7::rva::Options_ApplyKeyboardKeyAssign,
         ac7::kPrologue_ApplyKeyboardKeyAssign, sizeof(ac7::kPrologue_ApplyKeyboardKeyAssign)) == 0);
+    CHECK(std::memcmp(img.data() + ac7::rva::FDelegate_IsBound,
+        ac7::kPrologue_DelegateIsBound, sizeof(ac7::kPrologue_DelegateIsBound)) == 0);
     CHECK(std::memcmp(img.data() + ac7::rva::APlayerPlane_OnTrackPressed,
         ac7::kFullFn_OnTrackTargetPressed, sizeof(ac7::kFullFn_OnTrackTargetPressed)) == 0);
+    CHECK(std::memcmp(img.data() + ac7::rva::WinApp_ProcessDeferredMessage,
+        ac7::kPrologue_ProcessDeferredMessage, sizeof(ac7::kPrologue_ProcessDeferredMessage)) == 0);
+    CHECK(std::memcmp(img.data() + ac7::rva::UCameraFocusTarget_Tick,
+        ac7::kPrologue_FocusTargetTick, sizeof(ac7::kPrologue_FocusTargetTick)) == 0);
 
-    std::printf("[PASS] ReferenceImageCheck: GUID, 2 hook signatures (15B + 32B) & helper prologue verified.\n");
+    std::printf("[PASS] ReferenceImageCheck: GUID, 4 hook signatures (15B + 32B + 16B + 19B) & 2 helper prologues verified.\n");
     ++g_Passed;
 }
 
@@ -181,6 +274,7 @@ void TestReferenceImage(const char* path) {
 int main(int argc, char** argv) {
     TestDefaultsAndIniParsing();
     TestMirrorPlanAllCases();
+    TestDoubleClickMappingAndFocusTracker();
     if (argc >= 2 && argv[1] && argv[1][0] != '\0') {
         TestReferenceImage(argv[1]);
     } else {

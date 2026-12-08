@@ -1,17 +1,26 @@
-// UnifiedTargetMnK v1.0.0 — Native Win64 C++ mod for Ace Combat 7: Skies Unknown.
+// UnifiedTargetMnK v1.1.0 — Native Win64 C++ mod for Ace Combat 7: Skies Unknown.
 //
 // Combines Change Target (tap) and Highlight/Track Target (hold) onto a single
 // Mouse & Keyboard key — matching gamepad Y/Triangle, Ace Combat 6, and Ace Combat 8.
 //
-// Hooks (2 total, zero overlap with TrueOrdnance / AutoSpw / CustomSPW):
+// Hooks (4 total, zero overlap with TrueOrdnance / AutoSpw / CustomSPW):
 //   1. Options_BindKeys (0x00600210, 15 B RIP-independent)
 //        When slot 0x12 (INP_CameraTrackTarget) is registered for keyboard or mouse,
 //        mirrors FOptionsSaveData::SwitchTargetKey (+0x23) and optional SwitchTargetKey2
 //        (+0x50) through AC7's own BindKeys routine (full FKey + KeyDetails refcounting).
 //   2. APlayerPlane_OnTrackPressed (0x00822A10, 32 B full leaf replacement)
 //        Applies or restores the optional HoldThresholdSeconds override on
-//        UTargetSelectionComponent::SelectTargetTimeLimit (+0x1E0), which is shared
-//        by both SwitchTarget (0x004C90B0) and UCameraFocusTargetComponent (0x004211F3).
+//        UTargetSelectionComponent::SelectTargetTimeLimit (+0x1E0) and resets HoldTimer.
+//   3. FWindowsApplication::ProcessDeferredMessage (0x00A863F0, 16 B RIP-independent)
+//        Fixes an AC7 engine omission where WM_{L,R,M,X}BUTTONDBLCLK (0x0203/0x0206/
+//        0x0209/0x020D, emitted on rapid mouse clicks because UnrealWindow uses CS_DBLCLKS)
+//        dispatches Slate OnMouseDoubleClick without invoking CustomMouseButtonDelegate
+//        ([this+0x350] -> CKM::SetMouseButton(btn, true)), dropping every 2nd rapid click
+//        and any hold-to-highlight started within Windows' double-click window.
+//   4. UCameraFocusTargetComponent::TickComponent (0x00420170, 19 B RIP-independent)
+//        Synchronizes standard 3rd-person/Cockpit/HUD focus-camera hold gating (hardcoded
+//        0.25f at 0x004202BC) with HoldThresholdSeconds without patching shared .rdata,
+//        and applies live-reloaded SelectTargetTimeLimit immediately on the next tick.
 //
 // Static CRT (/MT), imports ONLY KERNEL32.dll, ABI-neutral luaopen_UnifiedTargetMnK.
 
@@ -34,7 +43,7 @@
 
 namespace {
 
-constexpr const char* kVersion = "1.0.0";
+constexpr const char* kVersion = "1.1.0";
 
 using FnBindKeys = void(__fastcall*)(
     void*    options,
@@ -48,6 +57,22 @@ using FnApplyKeyboardKeyAssign = void(__fastcall*)(
     void* options,
     bool  bIncludeMouse,
     bool  bForceRebuild);
+
+using FnProcessDeferredMessage = ac7::i32(__fastcall*)(
+    void*                              winApp,
+    const ac7::FDeferredWindowsMessage* msg);
+
+using FnFocusTargetTick = void(__fastcall*)(
+    void*    comp,
+    float    deltaTime,
+    ac7::i32 tickType,
+    void*    thisTickFunction);
+
+using FnDelegateIsBound = ac7::u8(__fastcall*)(const void* delegateBase);
+using FnMouseButtonDelegateExec = void(__fastcall*)(void* instance, ac7::i32 button, ac7::u8 bPressed);
+using FnShouldProcessUserInput = ac7::u8(__fastcall*)(void* msgHandler, const ac7::FSharedPtrArg* window);
+using FnRefDestroyObject = void(__fastcall*)(ac7::FRefControllerFast* rc);
+using FnRefDestroySelf = void(__fastcall*)(ac7::FRefControllerFast* rc, ac7::u32 bDelete);
 
 using FnStaticClass = ac7::UStructBase*(__fastcall*)();
 using FnFNameToString = void(__fastcall*)(const ac7::FName* name, ac7::FString* outStr);
@@ -71,23 +96,29 @@ struct State {
     int              hooksCount    = 0;
 
     utm::Config      cfg;
+    ac7::u32         cfgGeneration = 1;
     hook::TrampolinePool pool;
     hook::Detour     detBindKeys;
     hook::Detour     detTrackPressed;
+    hook::Detour     detProcessDeferredMsg;
+    hook::Detour     detFocusTargetTick;
 
-    void*            lastOptions   = nullptr;
-    ac7::u32         mirrorCount   = 0;
-    ac7::u8          lastSwKey1    = 0;
-    ac7::u8          lastSwKey2    = 0;
-    ac7::u8          lastTrKey1    = 0;
-    ac7::u8          lastTrKey2    = 0;
+    void*            lastOptions      = nullptr;
+    ac7::u32         mirrorCount      = 0;
+    ac7::u32         dblClkFixedCount = 0;
+    ac7::u8          lastSwKey1       = 0;
+    ac7::u8          lastSwKey2       = 0;
+    ac7::u8          lastTrKey1       = 0;
+    ac7::u8          lastTrKey2       = 0;
 
     // Hold-threshold tracking for live reload/restore without losing stock Blueprint value.
-    void*            lastTgtComp     = nullptr;
-    float            stockLimit      = 0.0f;
-    float            appliedLimit    = 0.0f;
-    bool             hasStockLimit   = false;
-    bool             limitOverridden = false;
+    void*                 lastTgtComp     = nullptr;
+    ac7::u32              appliedTgtGen   = 0;
+    float                 stockLimit      = 0.0f;
+    float                 appliedLimit    = 0.0f;
+    bool                  hasStockLimit   = false;
+    bool                  limitOverridden = false;
+    utm::FocusHoldTracker focusTracker;
 };
 
 State g_State;
@@ -306,7 +337,8 @@ void ApplyHoldThresholdToComponent(void* tgtComp, float* pLimit) {
             static_cast<double>(cur), tgtComp);
     }
 
-    const float desired = g_State.cfg.holdThresholdSeconds;
+    const float desired = g_State.cfg.enabled ? g_State.cfg.holdThresholdSeconds : 0.0f;
+    g_State.appliedTgtGen = g_State.cfgGeneration;
     if (desired > 0.0f) {
         if (!g_State.limitOverridden || std::fabs(cur - desired) > 1e-4f) {
             *pLimit = desired;
@@ -320,6 +352,81 @@ void ApplyHoldThresholdToComponent(void* tgtComp, float* pLimit) {
         g_State.limitOverridden = false;
         LogVerbose("Restored stock SelectTargetTimeLimit=%.3fs.",
             static_cast<double>(g_State.stockLimit));
+    }
+}
+
+const char* MouseButtonLabel(int button) {
+    switch (button) {
+        case 0: return "Left";
+        case 1: return "Middle";
+        case 2: return "Right";
+        case 3: return "Thumb01";
+        case 4: return "Thumb02";
+        default: return "Unknown";
+    }
+}
+
+// Mirrors FWindowsApplication::ProcessDeferredMessage (0x00A86433..0x00A86513) input-gate checks
+// so we only dispatch the missed CKM button-down callback when AC7 actually accepts the message.
+bool ShouldProcessDeferredMouseMessage(ac7::u8* winApp, const ac7::FDeferredWindowsMessage* msg) {
+    if (*reinterpret_cast<const ac7::i32*>(winApp + ac7::kWinApp_WindowsNum) == 0) {
+        return false;
+    }
+    if (!msg->NativeWindow || !msg->RefController || msg->RefController->SharedReferenceCount <= 0) {
+        return false;
+    }
+    auto* msgHandler = *reinterpret_cast<void* const*>(winApp + ac7::kWinApp_MessageHandler);
+    if (!msgHandler) {
+        return false;
+    }
+    void** mhVtbl = *reinterpret_cast<void***>(msgHandler);
+    if (!mhVtbl) {
+        return false;
+    }
+    const auto fnShould = reinterpret_cast<FnShouldProcessUserInput>(
+        mhVtbl[ac7::kMsgHandler_VtblShouldProcess / sizeof(void*)]);
+    if (!fnShould) {
+        return false;
+    }
+
+    ac7::FRefControllerFast* rc = msg->RefController;
+    ac7::FSharedPtrArg pinned = { msg->NativeWindow, rc };
+    ++rc->SharedReferenceCount;
+    const bool allow = (fnShould(msgHandler, &pinned) != 0);
+    if (--rc->SharedReferenceCount == 0 && rc->VTable) {
+        reinterpret_cast<FnRefDestroyObject>(rc->VTable[0])(rc);
+        if (--rc->WeakReferenceCount == 0) {
+            reinterpret_cast<FnRefDestroySelf>(rc->VTable[1])(rc, 1u);
+        }
+    }
+    return allow;
+}
+
+// Mirrors FWindowsApplication::ProcessDeferredMessage (0x00A86DFC..0x00A86E3B):
+//   CustomMouseButtonDelegate.ExecuteIfBound(button, true);
+void InvokeCustomMouseButtonDown(ac7::u8* winApp, ac7::i32 mouseButton) {
+    if (!g_State.gameBase) {
+        return;
+    }
+    ac7::u8* dlg = winApp + ac7::kWinApp_CustomMouseButtonDelegate;
+    const auto fnIsBound = reinterpret_cast<FnDelegateIsBound>(
+        g_State.gameBase + ac7::rva::FDelegate_IsBound);
+    if (fnIsBound(dlg) == 0) {
+        return;
+    }
+    if (*reinterpret_cast<const ac7::i32*>(dlg + ac7::kDelegate_DelegateSize) == 0) {
+        return;
+    }
+    ac7::u8* heapInst = *reinterpret_cast<ac7::u8* const*>(dlg + ac7::kDelegate_SecondaryData);
+    ac7::u8* inst = heapInst ? heapInst : dlg;
+    void** instVtbl = *reinterpret_cast<void***>(inst);
+    if (!instVtbl) {
+        return;
+    }
+    const auto fnExec = reinterpret_cast<FnMouseButtonDelegateExec>(
+        instVtbl[ac7::kDelegate_VtblExecute / sizeof(void*)]);
+    if (fnExec) {
+        fnExec(inst, mouseButton, 1u);
     }
 }
 
@@ -402,6 +509,92 @@ void __fastcall Hook_OnTrackTargetPressed(void* plane) {
     *reinterpret_cast<float*>(tgt + ac7::kTgtSel_HoldTimer) = 0.0f;
 }
 
+// Hook #3: FWindowsApplication::ProcessDeferredMessage (0x00A863F0)
+ac7::i32 __fastcall Hook_ProcessDeferredMessage(void* winApp, const ac7::FDeferredWindowsMessage* msg) {
+    const auto orig = g_State.detProcessDeferredMsg.Original<FnProcessDeferredMessage>();
+    if (!winApp || !msg) {
+        return orig(winApp, msg);
+    }
+
+    // Fast path: skip non-double-click messages with zero lock overhead.
+    const int mouseBtn = utm::MapDoubleClickToMouseButton(msg->Message, msg->WParam);
+    if (mouseBtn < 0) {
+        return orig(winApp, msg);
+    }
+
+    bool shouldFix = false;
+    {
+        CsLock lock(g_State.cs);
+        shouldFix = g_State.cfg.enabled && g_State.cfg.fixMouseDoubleClickDrop;
+    }
+
+    auto* appBytes = static_cast<ac7::u8*>(winApp);
+    const bool accepted = shouldFix && ShouldProcessDeferredMouseMessage(appBytes, msg);
+    const ac7::u32 rawMsg = msg->Message;
+
+    const ac7::i32 result = orig(winApp, msg);
+
+    if (accepted) {
+        InvokeCustomMouseButtonDown(appBytes, static_cast<ac7::i32>(mouseBtn));
+        CsLock lock(g_State.cs);
+        const ac7::u32 count = ++g_State.dblClkFixedCount;
+        // Log first 5 recoveries to avoid per-click disk flushes during combat; full count in unifiedtarget_status.
+        if (count <= 5u) {
+            LogVerbose("Recovered dropped WM_*BUTTONDBLCLK (msg=0x%04X button=%s, total=%u).",
+                rawMsg, MouseButtonLabel(mouseBtn), count);
+        }
+    }
+    return result;
+}
+
+// Hook #4: UCameraFocusTargetComponent::TickComponent (0x00420170)
+void __fastcall Hook_FocusTargetTick(void* comp, float deltaTime, ac7::i32 tickType, void* thisTickFunction) {
+    const auto orig = g_State.detFocusTargetTick.Original<FnFocusTargetTick>();
+    if (!comp) {
+        orig(comp, deltaTime, tickType, thisTickFunction);
+        return;
+    }
+
+    auto* c = static_cast<ac7::u8*>(comp);
+    auto* tgt = *reinterpret_cast<ac7::u8* const*>(c + ac7::kFocus_TargetSelectionComp);
+    if (!tgt) {
+        orig(comp, deltaTime, tickType, thisTickFunction);
+        return;
+    }
+
+    float desiredHold = 0.0f;
+    bool needSyncTgtLimit = false;
+    {
+        CsLock lock(g_State.cs);
+        desiredHold = g_State.cfg.enabled ? g_State.cfg.holdThresholdSeconds : 0.0f;
+        needSyncTgtLimit = (tgt != g_State.lastTgtComp) || (g_State.appliedTgtGen != g_State.cfgGeneration);
+    }
+    if (needSyncTgtLimit) {
+        ApplyHoldThresholdToComponent(tgt, reinterpret_cast<float*>(tgt + ac7::kTgtSel_SelectTargetTimeLim));
+    }
+
+    auto* pFocusTimer = reinterpret_cast<float*>(c + ac7::kFocus_HoldTimer);
+    float sentinel = 0.0f;
+    float candidate = 0.0f;
+    bool driving = false;
+    {
+        CsLock lock(g_State.cs);
+        driving = g_State.focusTracker.BeginTick(comp, *pFocusTimer, deltaTime, desiredHold, &sentinel, &candidate);
+    }
+
+    if (driving) {
+        *pFocusTimer = sentinel;
+    }
+
+    orig(comp, deltaTime, tickType, thisTickFunction);
+
+    if (driving) {
+        const float post = *pFocusTimer;
+        CsLock lock(g_State.cs);
+        *pFocusTimer = g_State.focusTracker.EndTick(post, candidate);
+    }
+}
+
 bool RebuildBindingsNow(const char* trigger) {
     void* options = nullptr;
     {
@@ -432,13 +625,14 @@ bool RebuildBindingsNow(const char* trigger) {
 }
 
 void LogConfigSummary(const char* prefix) {
-    LogInfo("%s: Enabled=%d KeepSeparateTrackKey=%d IncludeSecondaryKey=%d HoldThresholdSeconds=%.3f%s Verbose=%d",
+    LogInfo("%s: Enabled=%d KeepSeparateTrackKey=%d IncludeSecondaryKey=%d FixMouseDoubleClickDrop=%d HoldThresholdSeconds=%.3f%s Verbose=%d",
         prefix,
         g_State.cfg.enabled ? 1 : 0,
         g_State.cfg.keepSeparateTrackKey ? 1 : 0,
         g_State.cfg.includeSecondaryKey ? 1 : 0,
+        g_State.cfg.fixMouseDoubleClickDrop ? 1 : 0,
         static_cast<double>(g_State.cfg.holdThresholdSeconds),
-        (g_State.cfg.holdThresholdSeconds <= 0.0f) ? " (stock)" : "",
+        (g_State.cfg.holdThresholdSeconds <= 0.0f) ? " (stock 0.25s focus / 0.50s switch)" : "",
         g_State.cfg.verboseLogging ? 1 : 0);
 }
 
@@ -458,10 +652,11 @@ void LogStatusNow() {
     sTr2 = FormatKeyCode(tr2);
 
     CsLock lock(g_State.cs);
-    LogInfo("Status: active=%d hooks=%d mirrorCalls=%u SwitchTarget=(%s, %s) TrackTarget=(%s, %s) stockHold=%.3fs%s",
+    LogInfo("Status: active=%d hooks=%d mirrorCalls=%u dblClkFixed=%u SwitchTarget=(%s, %s) TrackTarget=(%s, %s) stockHold=%.3fs%s",
         g_State.active ? 1 : 0,
         g_State.hooksCount,
         g_State.mirrorCount,
+        g_State.dblClkFixedCount,
         sSw1.c_str(), sSw2.c_str(),
         sTr1.c_str(), sTr2.c_str(),
         static_cast<double>(g_State.stockLimit),
@@ -504,7 +699,7 @@ int __stdcall UnifiedTargetMnK_Init() {
     g_State.gameBase = base;
     LogInfo("Verified Ace7Game.exe @ %p (TimeDateStamp=0x%08X, GUID matched).", base, stamp);
 
-    // Pre-verify helper prologue so ApplyKeyboardKeyAssign is guaranteed exact before ever calling it.
+    // Pre-verify direct-call helper prologues before installing any hooks.
     if (std::memcmp(base + ac7::rva::Options_ApplyKeyboardKeyAssign,
             ac7::kPrologue_ApplyKeyboardKeyAssign,
             sizeof(ac7::kPrologue_ApplyKeyboardKeyAssign)) != 0)
@@ -513,22 +708,90 @@ int __stdcall UnifiedTargetMnK_Init() {
             ac7::rva::Options_ApplyKeyboardKeyAssign);
         return 0;
     }
+    if (std::memcmp(base + ac7::rva::FDelegate_IsBound,
+            ac7::kPrologue_DelegateIsBound,
+            sizeof(ac7::kPrologue_DelegateIsBound)) != 0)
+    {
+        LogInfo("ERROR: Prologue mismatch at FDelegate_IsBound (0x%08X); aborting.",
+            ac7::rva::FDelegate_IsBound);
+        return 0;
+    }
 
-    if (!g_State.pool.Init(4)) {
+    if (!g_State.pool.Init(6)) {
         LogInfo("ERROR: VirtualAlloc failed for trampoline pool.");
         return 0;
     }
 
-    if (!g_State.detBindKeys.Install(
+    // Phase 1 (strict W^X): emit all trampoline stubs while pool is PAGE_READWRITE.
+    const auto discardAllPrepared = []() {
+        g_State.detFocusTargetTick.DiscardPrepared();
+        g_State.detProcessDeferredMsg.DiscardPrepared();
+        g_State.detBindKeys.DiscardPrepared();
+        g_State.pool.Destroy();
+    };
+
+    if (!g_State.detBindKeys.Prepare(
             g_State.pool,
             base + ac7::rva::Options_BindKeys,
             reinterpret_cast<void*>(&Hook_BindKeys),
             ac7::kPrologue_BindKeys,
             sizeof(ac7::kPrologue_BindKeys)))
     {
-        LogInfo("ERROR: Failed installing BindKeys hook @ 0x%08X (prologue mismatch or VirtualProtect failure).",
+        LogInfo("ERROR: Prologue mismatch at Options_BindKeys (0x%08X); aborting.",
             ac7::rva::Options_BindKeys);
+        discardAllPrepared();
+        return 0;
+    }
+
+    if (!g_State.detProcessDeferredMsg.Prepare(
+            g_State.pool,
+            base + ac7::rva::WinApp_ProcessDeferredMessage,
+            reinterpret_cast<void*>(&Hook_ProcessDeferredMessage),
+            ac7::kPrologue_ProcessDeferredMessage,
+            sizeof(ac7::kPrologue_ProcessDeferredMessage)))
+    {
+        LogInfo("ERROR: Prologue mismatch at WinApp_ProcessDeferredMessage (0x%08X); aborting.",
+            ac7::rva::WinApp_ProcessDeferredMessage);
+        discardAllPrepared();
+        return 0;
+    }
+
+    if (!g_State.detFocusTargetTick.Prepare(
+            g_State.pool,
+            base + ac7::rva::UCameraFocusTarget_Tick,
+            reinterpret_cast<void*>(&Hook_FocusTargetTick),
+            ac7::kPrologue_FocusTargetTick,
+            sizeof(ac7::kPrologue_FocusTargetTick)))
+    {
+        LogInfo("ERROR: Prologue mismatch at UCameraFocusTarget_Tick (0x%08X); aborting.",
+            ac7::rva::UCameraFocusTarget_Tick);
+        discardAllPrepared();
+        return 0;
+    }
+
+    // Phase 2: switch trampoline pool to PAGE_EXECUTE_READ before patching any target.
+    if (!g_State.pool.LockReadExec()) {
+        LogInfo("ERROR: VirtualProtect(PAGE_EXECUTE_READ) failed on trampoline pool; aborting.");
+        discardAllPrepared();
+        return 0;
+    }
+
+    // Phase 3: patch target entry points (roll back all committed hooks on any failure).
+    const auto rollbackCommitted = []() {
+        g_State.detFocusTargetTick.Uninstall();
+        g_State.detFocusTargetTick.DiscardPrepared();
+        g_State.detProcessDeferredMsg.Uninstall();
+        g_State.detProcessDeferredMsg.DiscardPrepared();
+        g_State.detTrackPressed.Uninstall();
+        g_State.detBindKeys.Uninstall();
+        g_State.detBindKeys.DiscardPrepared();
+        g_State.hooksCount = 0;
         g_State.pool.Destroy();
+    };
+
+    if (!g_State.detBindKeys.Commit()) {
+        LogInfo("ERROR: Failed patching Options_BindKeys (0x%08X).", ac7::rva::Options_BindKeys);
+        rollbackCommitted();
         return 0;
     }
     ++g_State.hooksCount;
@@ -542,25 +805,33 @@ int __stdcall UnifiedTargetMnK_Init() {
     {
         LogInfo("ERROR: Failed installing OnTrackTargetPressed hook @ 0x%08X; rolling back.",
             ac7::rva::APlayerPlane_OnTrackPressed);
-        g_State.detBindKeys.Uninstall();
-        g_State.hooksCount = 0;
-        g_State.pool.Destroy();
+        rollbackCommitted();
         return 0;
     }
     ++g_State.hooksCount;
 
-    if (!g_State.pool.LockReadExec()) {
-        LogInfo("ERROR: VirtualProtect(PAGE_EXECUTE_READ) failed on trampoline pool; rolling back.");
-        g_State.detTrackPressed.Uninstall();
-        g_State.detBindKeys.Uninstall();
-        g_State.hooksCount = 0;
-        g_State.pool.Destroy();
+    if (!g_State.detProcessDeferredMsg.Commit()) {
+        LogInfo("ERROR: Failed patching WinApp_ProcessDeferredMessage (0x%08X); rolling back.",
+            ac7::rva::WinApp_ProcessDeferredMessage);
+        rollbackCommitted();
         return 0;
     }
+    ++g_State.hooksCount;
+
+    if (!g_State.detFocusTargetTick.Commit()) {
+        LogInfo("ERROR: Failed patching UCameraFocusTarget_Tick (0x%08X); rolling back.",
+            ac7::rva::UCameraFocusTarget_Tick);
+        rollbackCommitted();
+        return 0;
+    }
+    ++g_State.hooksCount;
 
     g_State.active = true;
-    LogInfo("Installed 2 hooks: Options_BindKeys (0x%08X), APlayerPlane_OnTrackPressed (0x%08X).",
-        ac7::rva::Options_BindKeys, ac7::rva::APlayerPlane_OnTrackPressed);
+    LogInfo("Installed 4 hooks: Options_BindKeys (0x%08X), APlayerPlane_OnTrackPressed (0x%08X), WinApp_ProcessDeferredMessage (0x%08X), UCameraFocusTarget_Tick (0x%08X).",
+        ac7::rva::Options_BindKeys,
+        ac7::rva::APlayerPlane_OnTrackPressed,
+        ac7::rva::WinApp_ProcessDeferredMessage,
+        ac7::rva::UCameraFocusTarget_Tick);
     LogInfo("=== UnifiedTargetMnK v%s active (tap Change Target = switch, hold = highlight/track) ===", kVersion);
     return 1;
 }
@@ -571,12 +842,16 @@ void __stdcall UnifiedTargetMnK_Shutdown() {
     }
     CsLock lock(g_State.cs);
     if (g_State.active) {
-        LogInfo("Shutting down UnifiedTargetMnK (removing %d hook(s))...", g_State.hooksCount);
+        LogInfo("Shutting down UnifiedTargetMnK (removing %d hook(s), dblClkFixed=%u)...",
+            g_State.hooksCount, g_State.dblClkFixedCount);
+        g_State.detFocusTargetTick.Uninstall();
+        g_State.detProcessDeferredMsg.Uninstall();
         g_State.detTrackPressed.Uninstall();
         g_State.detBindKeys.Uninstall();
         g_State.pool.Destroy();
         g_State.hooksCount = 0;
         g_State.active = false;
+        g_State.focusTracker.Reset();
     }
     g_State.initialized = false;
     CloseLog();
@@ -605,6 +880,7 @@ int __stdcall UnifiedTargetMnK_Reload() {
         }
         LogInfo("Reloading UnifiedTargetMnK.ini...");
         LoadConfigFromDisk();
+        ++g_State.cfgGeneration;
         LogConfigSummary("Config");
         if (!g_State.active) {
             return 0;

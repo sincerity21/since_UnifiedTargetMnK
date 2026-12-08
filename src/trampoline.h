@@ -85,15 +85,18 @@ private:
 
 class Detour {
 public:
-    // Install a standard trampoline detour over a RIP-independent prologue.
-    bool Install(
+    // Two-phase strict W^X install:
+    //   1. Prepare() verifies expectedBytes and emits the trampoline stub while pool is PAGE_READWRITE.
+    //   2. Caller calls pool.LockReadExec() (PAGE_EXECUTE_READ — never RWX).
+    //   3. Commit() patches the target entry point once its trampoline is already executable.
+    bool Prepare(
         TrampolinePool& pool,
         std::uint8_t* target,
         void* detourFn,
         const std::uint8_t* expectedBytes,
         std::size_t stolenLen)
     {
-        if (m_Installed || !target || !detourFn || stolenLen < kAbsJumpSize || stolenLen > kMaxStolenBytes) {
+        if (m_Installed || m_Prepared || !target || !detourFn || stolenLen < kAbsJumpSize || stolenLen > kMaxStolenBytes) {
             return false;
         }
         if (expectedBytes && std::memcmp(target, expectedBytes, stolenLen) != 0) {
@@ -105,12 +108,48 @@ public:
         }
         std::memcpy(stub, target, stolenLen);
         WriteAbsJump(stub + stolenLen, target + stolenLen);
+        m_Target = target;
+        m_DetourFn = detourFn;
+        m_Trampoline = stub;
+        m_StolenLen = stolenLen;
+        m_Prepared = true;
+        return true;
+    }
 
-        if (!PatchTarget(target, detourFn, stolenLen)) {
+    bool Commit() {
+        if (!m_Prepared || m_Installed) {
             return false;
         }
-        m_Trampoline = stub;
+        m_Prepared = false;
+        if (!PatchTarget(m_Target, m_DetourFn, m_StolenLen)) {
+            m_Target = nullptr;
+            m_DetourFn = nullptr;
+            m_Trampoline = nullptr;
+            m_StolenLen = 0;
+            return false;
+        }
         return true;
+    }
+
+    void DiscardPrepared() {
+        if (m_Prepared && !m_Installed) {
+            m_Prepared = false;
+            m_Target = nullptr;
+            m_DetourFn = nullptr;
+            m_Trampoline = nullptr;
+            m_StolenLen = 0;
+        }
+    }
+
+    // Install a standard trampoline detour over a RIP-independent prologue.
+    bool Install(
+        TrampolinePool& pool,
+        std::uint8_t* target,
+        void* detourFn,
+        const std::uint8_t* expectedBytes,
+        std::size_t stolenLen)
+    {
+        return Prepare(pool, target, detourFn, expectedBytes, stolenLen) && Commit();
     }
 
     // Install a full-function replacement (no trampoline call-through; verifies `verifyLen` bytes,
@@ -147,7 +186,9 @@ public:
             ::FlushInstructionCache(::GetCurrentProcess(), m_Target, m_StolenLen);
         }
         m_Installed = false;
+        m_Prepared = false;
         m_Target = nullptr;
+        m_DetourFn = nullptr;
         m_Trampoline = nullptr;
         m_StolenLen = 0;
     }
@@ -181,9 +222,11 @@ private:
     }
 
     std::uint8_t* m_Target                        = nullptr;
+    void*         m_DetourFn                      = nullptr;
     std::uint8_t* m_Trampoline                    = nullptr;
     std::uint8_t  m_OriginalBytes[kMaxStolenBytes] = {};
     std::size_t   m_StolenLen                     = 0;
+    bool          m_Prepared                      = false;
     bool          m_Installed                     = false;
 };
 
