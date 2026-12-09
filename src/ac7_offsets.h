@@ -246,7 +246,52 @@ inline bool IsAObject(const UObjectHeader* obj, const UStructBase* targetClass) 
         && self.StructBaseChainArray[parentIdx] == &parent;
 }
 
-// Helper for checking Ace7Game.exe PE timestamp, SizeOfImage, and RSDS PDB GUID.
+// Reads TimeDateStamp and SizeOfImage from a loaded x64 PE. Any build is accepted.
+inline bool ReadPe64ImageInfo(const u8* imageBase, u32* outStamp = nullptr, u32* outSizeOfImage = nullptr) {
+    if (!imageBase || imageBase[0] != 'M' || imageBase[1] != 'Z') {
+        return false;
+    }
+    u32 e_lfanew = 0;
+    for (int i = 0; i < 4; ++i) {
+        e_lfanew |= static_cast<u32>(imageBase[0x3C + i]) << (i * 8);
+    }
+    if (e_lfanew < 0x40u || e_lfanew > 0x1000u) {
+        return false;
+    }
+    const u8* nt = imageBase + e_lfanew;
+    if (nt[0] != 'P' || nt[1] != 'E' || nt[2] != 0 || nt[3] != 0) {
+        return false;
+    }
+    const u16 machine = static_cast<u16>(nt[4] | (static_cast<u16>(nt[5]) << 8));
+    if (machine != 0x8664u) {
+        return false;
+    }
+    u32 stamp = 0;
+    for (int i = 0; i < 4; ++i) {
+        stamp |= static_cast<u32>(nt[8 + i]) << (i * 8);
+    }
+    const u8* opt = nt + 24;
+    const u16 optMagic = static_cast<u16>(opt[0] | (static_cast<u16>(opt[1]) << 8));
+    if (optMagic != 0x020Bu) {
+        return false;
+    }
+    u32 sizeOfImg = 0;
+    for (int i = 0; i < 4; ++i) {
+        sizeOfImg |= static_cast<u32>(opt[56 + i]) << (i * 8);
+    }
+    if (sizeOfImg < 0x1000u) {
+        return false;
+    }
+    if (outStamp) {
+        *outStamp = stamp;
+    }
+    if (outSizeOfImage) {
+        *outSizeOfImage = sizeOfImg;
+    }
+    return true;
+}
+
+// Offline reference-image check: Steam Ace7Game.exe timestamp, SizeOfImage, and RSDS PDB GUID.
 inline bool CheckPeIdentity(const u8* imageBase, std::size_t imageLen, bool isFileMapped, u32* outStamp = nullptr, u32* outSizeOfImage = nullptr) {
     if (!imageBase || imageLen < 0x100) {
         return false;

@@ -1,4 +1,4 @@
-// UnifiedTargetMnK v1.1.0 by sincerity2103 — Native Win64 C++ mod for Ace Combat 7: Skies Unknown.
+// UnifiedTargetMnK v1.1.1 by sincerity2103 — Native Win64 C++ mod for Ace Combat 7: Skies Unknown.
 //
 // Combines Change Target (tap) and Highlight/Track Target (hold) onto a single
 // Mouse & Keyboard key — matching gamepad Y/Triangle, Ace Combat 6, and Ace Combat 8.
@@ -43,7 +43,7 @@
 
 namespace {
 
-constexpr const char* kVersion = "1.1.0";
+constexpr const char* kVersion = "1.1.1";
 constexpr const char* kAuthor  = "sincerity2103";
 
 using FnBindKeys = void(__fastcall*)(
@@ -692,26 +692,32 @@ int __stdcall UnifiedTargetMnK_Init() {
     }
     auto* base = reinterpret_cast<ac7::u8*>(exeMod);
     ac7::u32 stamp = 0, imgSize = 0;
-    if (!ac7::CheckPeIdentity(base, ac7::kExpectedSizeOfImage, false, &stamp, &imgSize)) {
-        LogInfo("SKIP: Host executable does not match Steam Ace7Game.exe 2022-11-02 (stamp=0x%08X size=0x%08X); 0 hooks installed.",
-            stamp, imgSize);
+    if (!ac7::ReadPe64ImageInfo(base, &stamp, &imgSize)) {
+        LogInfo("ERROR: Host executable is not a 64-bit PE; 0 hooks installed.");
         return 0;
     }
     g_State.gameBase = base;
-    LogInfo("Verified Ace7Game.exe @ %p (TimeDateStamp=0x%08X, GUID matched).", base, stamp);
+    LogInfo("Host executable @ %p (TimeDateStamp=0x%08X SizeOfImage=0x%08X).", base, stamp, imgSize);
+
+    const auto prologueMatches = [&](ac7::u32 site, const ac7::u8* expected, std::size_t len) -> bool {
+        if (static_cast<ac7::u64>(site) + len > imgSize) {
+            return false;
+        }
+        return std::memcmp(base + site, expected, len) == 0;
+    };
 
     // Pre-verify direct-call helper prologues before installing any hooks.
-    if (std::memcmp(base + ac7::rva::Options_ApplyKeyboardKeyAssign,
+    if (!prologueMatches(ac7::rva::Options_ApplyKeyboardKeyAssign,
             ac7::kPrologue_ApplyKeyboardKeyAssign,
-            sizeof(ac7::kPrologue_ApplyKeyboardKeyAssign)) != 0)
+            sizeof(ac7::kPrologue_ApplyKeyboardKeyAssign)))
     {
         LogInfo("ERROR: Prologue mismatch at Options_ApplyKeyboardKeyAssign (0x%08X); aborting.",
             ac7::rva::Options_ApplyKeyboardKeyAssign);
         return 0;
     }
-    if (std::memcmp(base + ac7::rva::FDelegate_IsBound,
+    if (!prologueMatches(ac7::rva::FDelegate_IsBound,
             ac7::kPrologue_DelegateIsBound,
-            sizeof(ac7::kPrologue_DelegateIsBound)) != 0)
+            sizeof(ac7::kPrologue_DelegateIsBound)))
     {
         LogInfo("ERROR: Prologue mismatch at FDelegate_IsBound (0x%08X); aborting.",
             ac7::rva::FDelegate_IsBound);

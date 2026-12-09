@@ -17,7 +17,7 @@ A lightweight native Win64 C++ mod (with a thin UE4SS v3 Lua shim) for *Ace Comb
 
 ## Requirements
 
-- *Ace Combat 7: Skies Unknown* (Steam build `2022-11-02`, `TimeDateStamp = 0x6362748E`)
+- *Ace Combat 7: Skies Unknown*. Hook bytes were verified on Steam `2022-11-02` (`TimeDateStamp = 0x6362748E`). Any executable with those same bytes at the hook sites is accepted, including DRM-free builds.
 - **UE4SS v3** for AC7 (e.g. Nexus Mods #2474)
 
 ## Installation
@@ -100,10 +100,11 @@ build.bat path\to\reference_image.bin
 
 ## AI Usage & Collaboration
 
-Developed collaboratively by **Fawwaz Shahrom (sincerity21)** with assistance from **Antigravity (Google DeepMind)** (clean-room engine analysis of AC7's input binding and target-focus pipelines, native C++ detour implementation, thin UE4SS Lua shim, offline tests, and documentation).
+Developed collaboratively by **Fawwaz Shahrom (sincerity21)** with assistance from **Antigravity (Google DeepMind)** (clean-room engine analysis of AC7's input binding and target-focus pipelines, native C++ detour implementation, thin UE4SS Lua shim, offline tests, and documentation). **v1.1.1** removed the Steam executable identity gate with **Grok 4.7 (SpaceXAI)**. Grok does not have a GitHub user account, so that work is attributed here and via a `Co-Authored-By:` trailer.
 
 ## Credits
 
+- **Grok 4.7 (SpaceXAI)** — AI collaborator (v1.1.1: drop the executable identity gate and ship the release).
 - **RE-UE4SS** — Unreal Engine 4/5 Scripting System
 - **kosnag / glgen / Rythus** — UE4SS build for Ace Combat 7 (Nexus Mods #2474)
 

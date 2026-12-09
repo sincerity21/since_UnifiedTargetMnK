@@ -50,7 +50,7 @@ if not ok_init then
     return
 end
 
-log("Initialized UnifiedTargetMnK v1.1.0 by sincerity2103 — see UnifiedTargetMnK.log for status and mirrored keys.")
+log("Initialized UnifiedTargetMnK v1.1.1 by sincerity2103 — see UnifiedTargetMnK.log for status and mirrored keys.")
 
 local sync_fn   = package.loadlib(dll_path, "lua_UnifiedTargetMnK_Sync")
 local reload_fn = package.loadlib(dll_path, "lua_UnifiedTargetMnK_Reload")
