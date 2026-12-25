@@ -1,4 +1,4 @@
-// UnifiedTargetMnK v1.1.1 by sincerity2103 — Native Win64 C++ mod for Ace Combat 7: Skies Unknown.
+// UnifiedTargetMnK v1.2.0 by sincerity2103 — Native Win64 C++ mod for Ace Combat 7: Skies Unknown.
 //
 // Combines Change Target (tap) and Highlight/Track Target (hold) onto a single
 // Mouse & Keyboard key — matching gamepad Y/Triangle, Ace Combat 6, and Ace Combat 8.
@@ -30,6 +30,7 @@
 #include <windows.h>
 
 #include <share.h>
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -43,7 +44,7 @@
 
 namespace {
 
-constexpr const char* kVersion = "1.1.1";
+constexpr const char* kVersion = "1.2.0";
 constexpr const char* kAuthor  = "sincerity2103";
 
 using FnBindKeys = void(__fastcall*)(
@@ -103,6 +104,7 @@ struct State {
     hook::Detour     detTrackPressed;
     hook::Detour     detProcessDeferredMsg;
     hook::Detour     detFocusTargetTick;
+    std::atomic<ac7::i32> inFlight{ 0 };
 
     void*            lastOptions      = nullptr;
     ac7::u32         mirrorCount      = 0;
@@ -131,6 +133,36 @@ struct CsLock {
     CsLock& operator=(const CsLock&) = delete;
     CRITICAL_SECTION& cs;
 };
+
+struct InFlightGuard {
+    explicit InFlightGuard(std::atomic<ac7::i32>& c) : counter(c) {
+        counter.fetch_add(1, std::memory_order_acquire);
+    }
+    ~InFlightGuard() {
+        counter.fetch_sub(1, std::memory_order_release);
+    }
+    InFlightGuard(const InFlightGuard&) = delete;
+    InFlightGuard& operator=(const InFlightGuard&) = delete;
+    std::atomic<ac7::i32>& counter;
+};
+
+bool ReadLoadedPe64Info(const ac7::u8* base, ac7::u32* outStamp, ac7::u32* outSizeOfImage) {
+    if (!base || !hook::IsCommittedReadable(base, 0x40u)) {
+        return false;
+    }
+    ac7::u32 e_lfanew = 0;
+    for (int i = 0; i < 4; ++i) {
+        e_lfanew |= static_cast<ac7::u32>(base[0x3C + i]) << (i * 8);
+    }
+    if (e_lfanew < 0x40u || e_lfanew > 0x1000u) {
+        return false;
+    }
+    const std::size_t headerEnd = static_cast<std::size_t>(e_lfanew) + 0x108u;
+    if (!hook::IsCommittedReadable(base + e_lfanew, 0x108u)) {
+        return false;
+    }
+    return ac7::ReadPe64ImageInfo(base, headerEnd, outStamp, outSizeOfImage);
+}
 
 void InitPaths(HMODULE mod) {
     wchar_t buf[MAX_PATH * 4] = {};
@@ -203,6 +235,10 @@ bool LoadConfigFromDisk() {
     std::ostringstream oss;
     oss << ifs.rdbuf();
     g_State.cfg = utm::ParseIniText(oss.str());
+    if (g_State.cfg.hasOutdatedIni) {
+        LogInfo("WARN: Outdated UnifiedTargetMnK.ini detected (%s) — please replace UnifiedTargetMnK.ini with v%s.",
+            g_State.cfg.outdatedDetail.c_str(), kVersion);
+    }
     return true;
 }
 
@@ -440,6 +476,7 @@ void __fastcall Hook_BindKeys(
     ac7::u8  key1,
     ac7::u8  key2)
 {
+    InFlightGuard guard(g_State.inFlight);
     const auto orig = g_State.detBindKeys.Original<FnBindKeys>();
     if (!options || slot != ac7::kSlot_CameraTrackTarget
         || (deviceType != ac7::kDeviceKeyboard && deviceType != ac7::kDeviceMouse))
@@ -494,6 +531,7 @@ void __fastcall Hook_BindKeys(
 
 // Hook #2: APlayerPlane_OnTrackPressed (0x00822A10, complete 32-byte leaf replacement)
 void __fastcall Hook_OnTrackTargetPressed(void* plane) {
+    InFlightGuard guard(g_State.inFlight);
     if (!plane) {
         return;
     }
@@ -512,6 +550,7 @@ void __fastcall Hook_OnTrackTargetPressed(void* plane) {
 
 // Hook #3: FWindowsApplication::ProcessDeferredMessage (0x00A863F0)
 ac7::i32 __fastcall Hook_ProcessDeferredMessage(void* winApp, const ac7::FDeferredWindowsMessage* msg) {
+    InFlightGuard guard(g_State.inFlight);
     const auto orig = g_State.detProcessDeferredMsg.Original<FnProcessDeferredMessage>();
     if (!winApp || !msg) {
         return orig(winApp, msg);
@@ -550,6 +589,7 @@ ac7::i32 __fastcall Hook_ProcessDeferredMessage(void* winApp, const ac7::FDeferr
 
 // Hook #4: UCameraFocusTargetComponent::TickComponent (0x00420170)
 void __fastcall Hook_FocusTargetTick(void* comp, float deltaTime, ac7::i32 tickType, void* thisTickFunction) {
+    InFlightGuard guard(g_State.inFlight);
     const auto orig = g_State.detFocusTargetTick.Original<FnFocusTargetTick>();
     if (!comp) {
         orig(comp, deltaTime, tickType, thisTickFunction);
@@ -626,7 +666,7 @@ bool RebuildBindingsNow(const char* trigger) {
 }
 
 void LogConfigSummary(const char* prefix) {
-    LogInfo("%s: Enabled=%d KeepSeparateTrackKey=%d IncludeSecondaryKey=%d FixMouseDoubleClickDrop=%d HoldThresholdSeconds=%.3f%s Verbose=%d",
+    LogInfo("%s: Enabled=%d KeepSeparateTrackKey=%d IncludeSecondaryKey=%d FixMouseDoubleClickDrop=%d HoldThresholdSeconds=%.3f%s VerboseLog=%d",
         prefix,
         g_State.cfg.enabled ? 1 : 0,
         g_State.cfg.keepSeparateTrackKey ? 1 : 0,
@@ -692,18 +732,23 @@ int __stdcall UnifiedTargetMnK_Init() {
     }
     auto* base = reinterpret_cast<ac7::u8*>(exeMod);
     ac7::u32 stamp = 0, imgSize = 0;
-    if (!ac7::ReadPe64ImageInfo(base, &stamp, &imgSize)) {
-        LogInfo("ERROR: Host executable is not a 64-bit PE; 0 hooks installed.");
+    if (!ReadLoadedPe64Info(base, &stamp, &imgSize)) {
+        LogInfo("ERROR: Host executable is not a readable 64-bit PE; 0 hooks installed.");
+        return 0;
+    }
+    LogInfo("Host executable @ %p (TimeDateStamp=0x%08X SizeOfImage=0x%08X).", base, stamp, imgSize);
+    if (!ac7::IsExpectedBuildPeInfo(stamp, imgSize)) {
+        LogInfo("ERROR: Host executable does not match supported Nov 2022 Ace7Game.exe build (expected TimeDateStamp=0x%08X SizeOfImage=0x%08X); 0 hooks installed.",
+            ac7::kExpectedTimeDateStamp, ac7::kExpectedSizeOfImage);
         return 0;
     }
     g_State.gameBase = base;
-    LogInfo("Host executable @ %p (TimeDateStamp=0x%08X SizeOfImage=0x%08X).", base, stamp, imgSize);
 
     const auto prologueMatches = [&](ac7::u32 site, const ac7::u8* expected, std::size_t len) -> bool {
         if (static_cast<ac7::u64>(site) + len > imgSize) {
             return false;
         }
-        return std::memcmp(base + site, expected, len) == 0;
+        return hook::IsCommittedReadable(base + site, len) && std::memcmp(base + site, expected, len) == 0;
     };
 
     // Pre-verify direct-call helper prologues before installing any hooks.
@@ -855,7 +900,14 @@ void __stdcall UnifiedTargetMnK_Shutdown() {
         g_State.detProcessDeferredMsg.Uninstall();
         g_State.detTrackPressed.Uninstall();
         g_State.detBindKeys.Uninstall();
-        g_State.pool.Destroy();
+        for (int attempt = 0; attempt < 100 && g_State.inFlight.load(std::memory_order_acquire) > 0; ++attempt) {
+            ::Sleep(1);
+        }
+        if (g_State.inFlight.load(std::memory_order_acquire) == 0) {
+            g_State.pool.Destroy();
+        } else {
+            LogInfo("WARN: Hook invocation still in flight during shutdown; leaving trampoline pool mapped.");
+        }
         g_State.hooksCount = 0;
         g_State.active = false;
         g_State.focusTracker.Reset();

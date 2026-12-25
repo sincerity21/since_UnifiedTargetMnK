@@ -22,6 +22,8 @@ struct Config {
     bool  fixMouseDoubleClickDrop = true; // Fix AC7 omitting CKM mouse-down callback on WM_*BUTTONDBLCLK
     float holdThresholdSeconds    = 0.0f; // 0.0f = keep AC7 stock thresholds (0.25s focus / 0.50s switch)
     bool  verboseLogging          = true;
+    bool  hasOutdatedIni          = false;
+    std::string outdatedDetail;
 };
 
 // Maps Win32 WM_*BUTTONDBLCLK messages to UE4 EMouseButtons::Type, matching
@@ -265,8 +267,14 @@ inline Config ParseIniText(const std::string& text) {
             cfg.fixMouseDoubleClickDrop = detail::ParseBool(val, cfg.fixMouseDoubleClickDrop);
         } else if (key == "holdthresholdseconds") {
             cfg.holdThresholdSeconds = ClampHoldThreshold(detail::ParseFloat(val, cfg.holdThresholdSeconds));
-        } else if (key == "verboselogging") {
+        } else if (key == "verboselog") {
             cfg.verboseLogging = detail::ParseBool(val, cfg.verboseLogging);
+        } else if (key == "verboselogging") {
+            cfg.hasOutdatedIni = true;
+            if (!cfg.outdatedDetail.empty()) {
+                cfg.outdatedDetail += ", ";
+            }
+            cfg.outdatedDetail += "VerboseLogging (renamed to VerboseLog)";
         }
     }
     return cfg;

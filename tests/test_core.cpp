@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -44,7 +45,7 @@ void TestDefaultsAndIniParsing() {
         "IncludeSecondaryKey = 0 # hash comment\n"
         "FixMouseDoubleClickDrop = off\n"
         "HoldThresholdSeconds = 0.25\n"
-        "VerboseLogging = no\n"
+        "VerboseLog = no\n"
         "[OtherSection]\n"
         "Enabled = 0\n";
     const utm::Config parsed = utm::ParseIniText(ini);
@@ -54,6 +55,12 @@ void TestDefaultsAndIniParsing() {
     CHECK(parsed.fixMouseDoubleClickDrop == false);
     CHECK(std::fabs(parsed.holdThresholdSeconds - 0.25f) < 1e-5f);
     CHECK(parsed.verboseLogging == false);
+    CHECK(parsed.hasOutdatedIni == false);
+
+    // Clean break: legacy VerboseLogging warns and leaves verboseLogging at default.
+    const utm::Config legacy = utm::ParseIniText("[General]\nVerboseLogging = 0\n");
+    CHECK(legacy.verboseLogging == true);
+    CHECK(legacy.hasOutdatedIni == true);
 
     // Invalid / boundary hold thresholds.
     CHECK(utm::ClampHoldThreshold(0.0f) == 0.0f);
@@ -64,6 +71,22 @@ void TestDefaultsAndIniParsing() {
     const utm::Config badNum = utm::ParseIniText("HoldThresholdSeconds = nope\nEnabled = maybe\n");
     CHECK(badNum.holdThresholdSeconds == 0.0f);
     CHECK(badNum.enabled == true);
+
+    // Shipped UnifiedTargetMnK.ini must parse cleanly without outdated-INI warnings.
+    {
+        std::string srcPath(__FILE__);
+        const std::size_t s1 = srcPath.find_last_of("\\/");
+        if (s1 != std::string::npos) srcPath.resize(s1);
+        const std::size_t s2 = srcPath.find_last_of("\\/");
+        const std::string rootDir = (s2 != std::string::npos) ? srcPath.substr(0, s2) : ".";
+        std::ifstream f(rootDir + "/ue4ss/Mods/UnifiedTargetMnK/UnifiedTargetMnK.ini", std::ios::binary);
+        CHECK(static_cast<bool>(f));
+        const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        const utm::Config shipped = utm::ParseIniText(text);
+        CHECK(shipped.enabled && shipped.keepSeparateTrackKey && shipped.includeSecondaryKey
+            && shipped.fixMouseDoubleClickDrop && shipped.holdThresholdSeconds == 0.0f
+            && shipped.verboseLogging && !shipped.hasOutdatedIni);
+    }
     ++g_Passed;
 }
 
@@ -236,6 +259,61 @@ void TestDoubleClickMappingAndFocusTracker() {
     ++g_Passed;
 }
 
+void WriteLe16(std::vector<ac7::u8>& buf, std::size_t off, ac7::u16 v) {
+    buf[off + 0] = static_cast<ac7::u8>(v & 0xFFu);
+    buf[off + 1] = static_cast<ac7::u8>((v >> 8) & 0xFFu);
+}
+
+void WriteLe32(std::vector<ac7::u8>& buf, std::size_t off, ac7::u32 v) {
+    buf[off + 0] = static_cast<ac7::u8>(v & 0xFFu);
+    buf[off + 1] = static_cast<ac7::u8>((v >> 8) & 0xFFu);
+    buf[off + 2] = static_cast<ac7::u8>((v >> 16) & 0xFFu);
+    buf[off + 3] = static_cast<ac7::u8>((v >> 24) & 0xFFu);
+}
+
+void TestPeBuildCheck() {
+    const char* kTestName = "PeBuildCheck";
+    std::vector<ac7::u8> pe(0x200u, 0u);
+    pe[0] = 'M';
+    pe[1] = 'Z';
+    const std::size_t lfanew = 0x80u;
+    WriteLe32(pe, 0x3Cu, static_cast<ac7::u32>(lfanew));
+    pe[lfanew + 0] = 'P';
+    pe[lfanew + 1] = 'E';
+    WriteLe16(pe, lfanew + 4u, 0x8664u);
+    WriteLe32(pe, lfanew + 8u, ac7::kExpectedTimeDateStamp);
+    WriteLe16(pe, lfanew + 24u, 0x020Bu);
+    WriteLe32(pe, lfanew + 24u + 56u, ac7::kExpectedSizeOfImage);
+
+    ac7::u32 stamp = 0;
+    ac7::u32 soi = 0;
+    CHECK(ac7::ReadPe64ImageInfo(pe.data(), pe.size(), &stamp, &soi));
+    CHECK(ac7::IsExpectedBuildPeInfo(stamp, soi));
+
+    CHECK(!ac7::ReadPe64ImageInfo(pe.data(), lfanew + 0x100u, &stamp, &soi));
+    CHECK(!ac7::ReadPe64ImageInfo(pe.data(), 0x20u, &stamp, &soi));
+
+    std::vector<ac7::u8> badStamp = pe;
+    WriteLe32(badStamp, lfanew + 8u, ac7::kExpectedTimeDateStamp ^ 1u);
+    CHECK(ac7::ReadPe64ImageInfo(badStamp.data(), badStamp.size(), &stamp, &soi));
+    CHECK(!ac7::IsExpectedBuildPeInfo(stamp, soi));
+
+    std::vector<ac7::u8> badSoi = pe;
+    WriteLe32(badSoi, lfanew + 24u + 56u, ac7::kExpectedSizeOfImage - 0x1000u);
+    CHECK(ac7::ReadPe64ImageInfo(badSoi.data(), badSoi.size(), &stamp, &soi));
+    CHECK(!ac7::IsExpectedBuildPeInfo(stamp, soi));
+
+    std::vector<ac7::u8> x86 = pe;
+    WriteLe16(x86, lfanew + 4u, 0x014Cu);
+    CHECK(!ac7::ReadPe64ImageInfo(x86.data(), x86.size(), &stamp, &soi));
+
+    std::vector<ac7::u8> pe32 = pe;
+    WriteLe16(pe32, lfanew + 24u, 0x010Bu);
+    CHECK(!ac7::ReadPe64ImageInfo(pe32.data(), pe32.size(), &stamp, &soi));
+
+    ++g_Passed;
+}
+
 void TestReferenceImage(const char* path) {
     const char* kTestName = "ReferenceImageCheck";
     std::ifstream ifs(path, std::ios::in | std::ios::binary | std::ios::ate);
@@ -251,6 +329,8 @@ void TestReferenceImage(const char* path) {
     CHECK(ifs.good());
 
     ac7::u32 stamp = 0, imgSize = 0;
+    CHECK(ac7::ReadPe64ImageInfo(img.data(), img.size(), &stamp, &imgSize));
+    CHECK(ac7::IsExpectedBuildPeInfo(stamp, imgSize));
     CHECK(ac7::CheckPeIdentity(img.data(), img.size(), false, &stamp, &imgSize));
     CHECK(std::memcmp(img.data() + ac7::rva::Options_BindKeys,
         ac7::kPrologue_BindKeys, sizeof(ac7::kPrologue_BindKeys)) == 0);
@@ -275,6 +355,7 @@ int main(int argc, char** argv) {
     TestDefaultsAndIniParsing();
     TestMirrorPlanAllCases();
     TestDoubleClickMappingAndFocusTracker();
+    TestPeBuildCheck();
     if (argc >= 2 && argv[1] && argv[1][0] != '\0') {
         TestReferenceImage(argv[1]);
     } else {

@@ -91,6 +91,14 @@ namespace rva {
     static constexpr u32 g_Engine   = 0x03CBBC28u; // UEngine*
 }
 
+static_assert(rva::UCameraFocusTarget_Tick + 19u <= kExpectedSizeOfImage, "UCameraFocusTarget_Tick RVA within image");
+static_assert(rva::Options_BindKeys + 15u <= kExpectedSizeOfImage, "Options_BindKeys RVA within image");
+static_assert(rva::APlayerPlane_OnTrackPressed + 32u <= kExpectedSizeOfImage, "APlayerPlane_OnTrackPressed RVA within image");
+static_assert(rva::WinApp_ProcessDeferredMessage + 16u <= kExpectedSizeOfImage, "WinApp_ProcessDeferredMessage RVA within image");
+static_assert(rva::Options_ApplyKeyboardKeyAssign + 15u <= kExpectedSizeOfImage, "Options_ApplyKeyboardKeyAssign RVA within image");
+static_assert(rva::FDelegate_IsBound + 13u <= kExpectedSizeOfImage, "FDelegate_IsBound RVA within image");
+static_assert(rva::g_Engine + sizeof(void*) <= kExpectedSizeOfImage, "g_Engine RVA within image");
+
 // 1. Options_BindKeys (0x00600210, 15 B, RIP-independent)
 static constexpr u8 kPrologue_BindKeys[15] = {
     0x48, 0x89, 0x5C, 0x24, 0x08, // mov qword ptr [rsp+8], rbx
@@ -246,16 +254,26 @@ inline bool IsAObject(const UObjectHeader* obj, const UStructBase* targetClass) 
         && self.StructBaseChainArray[parentIdx] == &parent;
 }
 
-// Reads TimeDateStamp and SizeOfImage from a loaded x64 PE. Any build is accepted.
-inline bool ReadPe64ImageInfo(const u8* imageBase, u32* outStamp = nullptr, u32* outSizeOfImage = nullptr) {
-    if (!imageBase || imageBase[0] != 'M' || imageBase[1] != 'Z') {
+// Returns true when TimeDateStamp and SizeOfImage match the supported Nov 2022 Ace7Game.exe build.
+inline bool IsExpectedBuildPeInfo(u32 stamp, u32 sizeOfImage) {
+    return stamp == kExpectedTimeDateStamp && sizeOfImage == kExpectedSizeOfImage;
+}
+
+// Reads TimeDateStamp and SizeOfImage from a bounded 64-bit PE header view.
+inline bool ReadPe64ImageInfo(
+    const u8* imageBase,
+    std::size_t maxLen,
+    u32* outStamp = nullptr,
+    u32* outSizeOfImage = nullptr)
+{
+    if (!imageBase || maxLen < 0x40u || imageBase[0] != 'M' || imageBase[1] != 'Z') {
         return false;
     }
     u32 e_lfanew = 0;
     for (int i = 0; i < 4; ++i) {
         e_lfanew |= static_cast<u32>(imageBase[0x3C + i]) << (i * 8);
     }
-    if (e_lfanew < 0x40u || e_lfanew > 0x1000u) {
+    if (e_lfanew < 0x40u || e_lfanew > 0x1000u || static_cast<std::size_t>(e_lfanew) + 0x108u > maxLen) {
         return false;
     }
     const u8* nt = imageBase + e_lfanew;

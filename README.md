@@ -17,7 +17,7 @@ A lightweight native Win64 C++ mod (with a thin UE4SS v3 Lua shim) for *Ace Comb
 
 ## Requirements
 
-- *Ace Combat 7: Skies Unknown*. Hook bytes were verified on Steam `2022-11-02` (`TimeDateStamp = 0x6362748E`). Any executable with those same bytes at the hook sites is accepted, including DRM-free builds.
+- *Ace Combat 7: Skies Unknown* (latest November 2022 build: `TimeDateStamp = 0x6362748E`, `SizeOfImage = 0x0441A000`; verified via 64-bit PE header checks and exact hook prologue matching, with zero DRM/Steam checks).
 - **UE4SS v3** for AC7 (e.g. Nexus Mods #2474)
 
 ## Installation
@@ -36,33 +36,22 @@ A lightweight native Win64 C++ mod (with a thin UE4SS v3 Lua shim) for *Ace Comb
 
 ## Configuration (`UnifiedTargetMnK.ini`)
 
+*(Upgrading from v1.1.x? Replace `UnifiedTargetMnK.ini` — `VerboseLogging` was renamed to `VerboseLog` in v1.2.0.)*
+
 ```ini
 [General]
-; Master toggle (1 = unified tap/hold active, 0 = vanilla separate keys).
-Enabled = 1
 
-; 1 = keep your separate Options -> Track Target key working as an extra hold-to-track key.
-; 0 = ignore the separate Track Target key (only your Change Target key highlights targets).
-KeepSeparateTrackKey = 1
+; --- Keybind Mirroring & Bug Fix ---
+Enabled                 = 1    ; Master toggle (1 = unified tap/hold active, 0 = vanilla separate keys)
+KeepSeparateTrackKey    = 1    ; 1 = keep separate Track Target key as backup; 0 = only Change Target key tracks
+IncludeSecondaryKey     = 1    ; 1 = mirror both primary & secondary Change Target keys; 0 = primary only
+FixMouseDoubleClickDrop = 1    ; 1 = fix AC7 dropping rapid WM_*BUTTONDBLCLK mouse presses & click-holds
 
-; 1 = mirror both primary and secondary Change Target keybinds.
-; 0 = mirror only the primary Change Target keybind (secondary stays tap-to-switch only).
-IncludeSecondaryKey = 1
+; --- Hold Timing ---
+HoldThresholdSeconds    = 0    ; Custom tap-vs-hold threshold in seconds (0 = stock 0.25s / 0.50s; 0.05..2.00)
 
-; 1 = fix AC7's engine bug that drops CKM mouse button presses on WM_*BUTTONDBLCLK
-;     (rapidly tapping a mouse button and holding within Windows' double-click window
-;     otherwise ignores every 2nd click and misses hold-to-highlight).
-; 0 = keep vanilla AC7 double-click behavior.
-FixMouseDoubleClickDrop = 1
-
-; Optional tap-vs-hold threshold override in seconds.
-; Synchronizes BOTH SwitchTarget release-cancel (SelectTargetTimeLimit, stock 0.50s)
-; AND standard 3rd-person/Cockpit/HUD focus-camera lock-on (hardcoded stock 0.25s).
-; 0 = keep AC7's stock thresholds (0.25s focus / 0.50s switch). Recommended: 0.15 to 0.30 (clamped 0.05..2.00).
-HoldThresholdSeconds = 0
-
-; 1 = log mirrored keybind details and stock hold threshold to UnifiedTargetMnK.log.
-VerboseLogging = 1
+; --- Diagnostics ---
+VerboseLog              = 1    ; Write mirrored keybind details and stock hold threshold to UnifiedTargetMnK.log
 ```
 
 ## Console Commands
@@ -100,7 +89,7 @@ build.bat path\to\reference_image.bin
 
 ## AI Usage & Collaboration
 
-Developed collaboratively by **Fawwaz Shahrom (sincerity21)** with assistance from **Antigravity (Google DeepMind)** (clean-room engine analysis of AC7's input binding and target-focus pipelines, native C++ detour implementation, thin UE4SS Lua shim, offline tests, and documentation). **v1.1.1** removed the Steam executable identity gate with **Grok 4.7 (SpaceXAI)**. Grok does not have a GitHub user account, so that work is attributed here and via a `Co-Authored-By:` trailer.
+Developed collaboratively by **Fawwaz Shahrom (sincerity21)** with assistance from **Antigravity (Google DeepMind)** (clean-room engine analysis of AC7's input binding and target-focus pipelines, native C++ detour implementation, thin UE4SS Lua shim, offline tests, and documentation). **v1.1.1** removed the Steam executable identity gate with **Grok 4.7 (SpaceXAI)**; **v1.2.0** standardized `UnifiedTargetMnK.ini` (`VerboseLog`), verified build compatibility via Nov 2022 PE header + prologue checks (zero DRM/Steam checks), and hardened shutdown hook draining. Grok does not have a GitHub user account, so that work is attributed here and via a `Co-Authored-By:` trailer.
 
 ## Credits
 
