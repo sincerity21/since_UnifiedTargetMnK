@@ -1,8 +1,8 @@
 # UnifiedTargetMnK (`since_UnifiedTargetMnK`) — Unified Tap/Hold Target Key for Ace Combat 7 (Mouse & Keyboard)
 
-Self-contained Win64 C++ runtime mod (with thin UE4SS v3 Lua shim) for *Ace Combat 7: Skies Unknown* (November 2022 build: `TimeDateStamp = 0x6362748E`, `SizeOfImage = 0x0441A000`, PDB GUID `BFEE1AE9FC774087834E9CCE6D7D07CA-1`).
+Self-contained Win64 C++ runtime mod (with thin UE4SS v3 Lua shim) for *Ace Combat 7: Skies Unknown* supporting **any Post-Top Gun build** (May 2022 `TimeDateStamp = 0x625D5729` onward, with instant fast-path on the November 2022 Steam build: `TimeDateStamp = 0x6362748E`, `SizeOfImage = 0x0441A000`, PDB GUID `BFEE1AE9FC774087834E9CCE6D7D07CA-1`).
 
-**UnifiedTargetMnK v1.2.0** combines **Change Target (tap)** and **Highlight / Track Target (hold)** onto a **single Mouse & Keyboard key** — matching gamepad `Y`/`Triangle`, *Ace Combat 6*, and *Ace Combat 8* behavior:
+**UnifiedTargetMnK v1.3.0** combines **Change Target (tap)** and **Highlight / Track Target (hold)** onto a **single Mouse & Keyboard key** — matching gamepad `Y`/`Triangle`, *Ace Combat 6*, and *Ace Combat 8* behavior:
 
 - **Tap (`< HoldThreshold`):** Switches target; camera stays forward.
 - **Hold (`>= HoldThreshold`):** Focuses/tracks the current target while held; releasing does **not** switch target.
@@ -24,7 +24,7 @@ Self-contained Win64 C++ runtime mod (with thin UE4SS v3 Lua shim) for *Ace Comb
 
 ## Requirements
 
-- *Ace Combat 7: Skies Unknown* (latest November 2022 build: `TimeDateStamp = 0x6362748E`, `SizeOfImage = 0x0441A000`; verified via 64-bit PE header checks and exact hook prologue matching, with zero DRM/Steam checks).
+- *Ace Combat 7: Skies Unknown* (any Post-Top Gun build from May 2022 `TimeDateStamp = 0x625D5729` onward, including the latest November 2022 build `0x6362748E` / `SizeOfImage = 0x0441A000`; verified via 64-bit PE header + hook-prologue / dynamic resolver checks, with zero DRM/Steam checks).
 - [Unreal Engine 4 Scripting System (UE4SS)](https://www.nexusmods.com/acecombat7skiesunknown/mods/2474) by **kosnag, glgen & Rythus** (uploaded by **kosnagspb**)
 
 ---
@@ -45,7 +45,7 @@ Self-contained Win64 C++ runtime mod (with thin UE4SS v3 Lua shim) for *Ace Comb
    *(Keep your existing `dwmapi.dll` untouched.)*
 2. In AC7's **Options → Key Assign**, bind **Change Target** to your preferred key (e.g. Right Mouse Button). Leave **Track Target** unbound or on a backup key (see `KeepSeparateTrackKey`).
 3. Launch the game and inspect `ue4ss\Mods\UnifiedTargetMnK\UnifiedTargetMnK.log` (opened with `_SH_DENYWR` shared read access):
-   - Expect `Installed 4 hooks` and `=== UnifiedTargetMnK v1.2.0 active (tap Change Target = switch, hold = highlight/track) ===`.
+   - Expect `Installed 4 hooks` and `=== UnifiedTargetMnK v1.3.0 active (tap Change Target = switch, hold = highlight/track) ===`.
 
 ---
 
@@ -92,13 +92,13 @@ VerboseLog              = 1    ; Write mirrored keybind details and stock hold t
 
 ## Building from Source
 
-Requires MSVC 14.0 (VS 2015) x64 `cl.exe` and Windows 10 SDK (`10.0.22621.0`). Compiles with `/O2 /MT /W4 /WX` (zero warnings, static CRT, imports **only `KERNEL32.dll`**), stages `dist\UnifiedTargetMnK\`, and runs the offline test suite (`tests\test_core.cpp`):
+Requires MSVC 14.0 (VS 2015) x64 `cl.exe` and Windows 10 SDK (`10.0.22621.0`). Compiles the Post-Top Gun version-safe DLL (`/DAC7_ENABLE_PORTABLE /O2 /MT /W4 /WX`, zero warnings, static CRT, imports **only `KERNEL32.dll`**), stages `dist\UnifiedTargetMnK\`, and runs the offline test suite (`tests\test_core.cpp`):
 
 ```bat
 build.bat
 ```
 
-*(Developers can optionally pass a path to their own locally dumped November 2022 `Ace7Game.exe` memory image — `build.bat <path>` — to also run offline PE identity and hook-prologue byte checks.)*
+Developers can optionally pass a path to their own locally dumped November 2022 `Ace7Game.exe` memory image (`build.bat <path>`) to run offline PE identity, hook-prologue, and forced portable-parity checks.
 
 ### Exports (`src/UnifiedTargetMnK.def`)
 - `luaopen_UnifiedTargetMnK(void*)` / `lua_UnifiedTargetMnK_Sync(void*)` / `lua_UnifiedTargetMnK_Reload(void*)` / `lua_UnifiedTargetMnK_Status(void*)` — ABI-neutral Lua entry points.
@@ -121,4 +121,4 @@ Developed collaboratively by **Fawwaz Shahrom (`sincerity21` / `sincerity2103`)*
 
 This is an unofficial, fan-made community mod containing **no game assets, executables, memory dumps, or decryption keys**. *Ace Combat 7: Skies Unknown* is a trademark of Bandai Namco Entertainment Inc. / Project Aces.
 
-Licensed under the [MIT License](LICENSE).
+Licensed under the [MIT + No Capture License (MITNC-1.1)](LICENSE) (`LicenseRef-MITNC-1.1`, [the-shop/mitnc](https://github.com/the-shop/mitnc)).

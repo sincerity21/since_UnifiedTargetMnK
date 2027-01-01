@@ -1,4 +1,4 @@
-// UnifiedTargetMnK v1.2.0 by sincerity2103 — Native Win64 C++ mod for Ace Combat 7: Skies Unknown.
+// UnifiedTargetMnK v1.3.0 by sincerity2103 — Native Win64 C++ mod for Ace Combat 7: Skies Unknown.
 //
 // Combines Change Target (tap) and Highlight/Track Target (hold) onto a single
 // Mouse & Keyboard key — matching gamepad Y/Triangle, Ace Combat 6, and Ace Combat 8.
@@ -41,10 +41,14 @@
 #include "ac7_offsets.h"
 #include "config.h"
 #include "trampoline.h"
+#ifdef AC7_ENABLE_PORTABLE
+#include "utm_resolver.h"
+#include "portable/trampoline_v2.h"
+#endif
 
 namespace {
 
-constexpr const char* kVersion = "1.2.0";
+constexpr const char* kVersion = "1.3.0";
 constexpr const char* kAuthor  = "sincerity2103";
 
 using FnBindKeys = void(__fastcall*)(
@@ -99,11 +103,20 @@ struct State {
 
     utm::Config      cfg;
     ac7::u32         cfgGeneration = 1;
+#ifdef AC7_ENABLE_PORTABLE
+    utm::ResolvedSymbols     syms = utm::MakeNov2022Symbols();
+    ac7p::NearTrampolinePool pool;
+    ac7p::PortableDetour     detBindKeys;
+    ac7p::PortableDetour     detTrackPressed;
+    ac7p::PortableDetour     detProcessDeferredMsg;
+    ac7p::PortableDetour     detFocusTargetTick;
+#else
     hook::TrampolinePool pool;
     hook::Detour     detBindKeys;
     hook::Detour     detTrackPressed;
     hook::Detour     detProcessDeferredMsg;
     hook::Detour     detFocusTargetTick;
+#endif
     std::atomic<ac7::i32> inFlight{ 0 };
 
     void*            lastOptions      = nullptr;
@@ -125,6 +138,34 @@ struct State {
 };
 
 State g_State;
+
+#ifdef AC7_ENABLE_PORTABLE
+inline ac7::u32 RvaApplyKeyboard()    { return g_State.syms.applyKeyboardKeyAssign; }
+inline ac7::u32 RvaDelegateIsBound()  { return g_State.syms.delegateIsBound; }
+inline ac7::u32 RvaNimbusGiStatic()   { return g_State.syms.nimbusGameInstStaticCls; }
+inline ac7::u32 RvaFMemoryFree()      { return g_State.syms.fmemoryFree; }
+inline ac7::u32 RvaFNameToString()    { return g_State.syms.fnameToString; }
+inline ac7::u32 RvaGetFirstPC()       { return g_State.syms.getFirstPlayerController; }
+inline ac7::u32 RvaForceRebuildMaps() { return g_State.syms.forceRebuildKeyMaps; }
+inline ac7::u32 RvaKeyTable()         { return g_State.syms.gKeyTable; }
+inline ac7::u32 RvaEngine()           { return g_State.syms.gEngine; }
+inline std::size_t OffPlaneInput()    { return g_State.syms.offPlaneInputEnabled; }
+inline std::size_t OffPlaneTgtSel()   { return g_State.syms.offPlaneTargetSel; }
+inline std::size_t OffTgtHoldTimer()  { return g_State.syms.offTgtSelHoldTimer; }
+#else
+inline ac7::u32 RvaApplyKeyboard()    { return ac7::rva::Options_ApplyKeyboardKeyAssign; }
+inline ac7::u32 RvaDelegateIsBound()  { return ac7::rva::FDelegate_IsBound; }
+inline ac7::u32 RvaNimbusGiStatic()   { return ac7::rva::UNimbusGameInstance_StaticClass; }
+inline ac7::u32 RvaFMemoryFree()      { return ac7::rva::FMemory_Free; }
+inline ac7::u32 RvaFNameToString()    { return ac7::rva::FName_ToString; }
+inline ac7::u32 RvaGetFirstPC()       { return ac7::rva::GetFirstPlayerController; }
+inline ac7::u32 RvaForceRebuildMaps() { return ac7::rva::UPlayerInput_ForceRebuildMaps; }
+inline ac7::u32 RvaKeyTable()         { return ac7::rva::g_KeyTable; }
+inline ac7::u32 RvaEngine()           { return ac7::rva::g_Engine; }
+inline std::size_t OffPlaneInput()    { return ac7::kPlane_bInputEnabled; }
+inline std::size_t OffPlaneTgtSel()   { return ac7::kPlane_TargetSelectionComp; }
+inline std::size_t OffTgtHoldTimer()  { return ac7::kTgtSel_HoldTimer; }
+#endif
 
 struct CsLock {
     explicit CsLock(CRITICAL_SECTION& c) : cs(c) { ::EnterCriticalSection(&cs); }
@@ -251,7 +292,7 @@ std::string FormatKeyCode(ac7::u8 code) {
     if (!g_State.gameBase) {
         return fallback;
     }
-    const auto* tbl = reinterpret_cast<const ac7::FKeyTableArray*>(g_State.gameBase + ac7::rva::g_KeyTable);
+    const auto* tbl = reinterpret_cast<const ac7::FKeyTableArray*>(g_State.gameBase + RvaKeyTable());
     if (!tbl || !tbl->Data || static_cast<ac7::i32>(code) >= tbl->ArrayNum) {
         return fallback;
     }
@@ -259,8 +300,8 @@ std::string FormatKeyCode(ac7::u8 code) {
     if (!keyPtr) {
         return fallback;
     }
-    const auto fnToStr = reinterpret_cast<FnFNameToString>(g_State.gameBase + ac7::rva::FName_ToString);
-    const auto fnFree  = reinterpret_cast<FnFMemoryFree>(g_State.gameBase + ac7::rva::FMemory_Free);
+    const auto fnToStr = reinterpret_cast<FnFNameToString>(g_State.gameBase + RvaFNameToString());
+    const auto fnFree  = reinterpret_cast<FnFMemoryFree>(g_State.gameBase + RvaFMemoryFree());
     ac7::FString fs = { nullptr, 0, 0 };
     fnToStr(&keyPtr->KeyName, &fs);
     std::string out;
@@ -294,7 +335,7 @@ void* ResolveOptionsSaveData() {
     if (!g_State.gameBase) {
         return nullptr;
     }
-    auto* engine = *reinterpret_cast<ac7::u8* const*>(g_State.gameBase + ac7::rva::g_Engine);
+    auto* engine = *reinterpret_cast<ac7::u8* const*>(g_State.gameBase + RvaEngine());
     if (!engine) {
         return nullptr;
     }
@@ -307,7 +348,7 @@ void* ResolveOptionsSaveData() {
         return nullptr;
     }
     const auto fnStaticClass = reinterpret_cast<FnStaticClass>(
-        g_State.gameBase + ac7::rva::UNimbusGameInstance_StaticClass);
+        g_State.gameBase + RvaNimbusGiStatic());
     const ac7::UStructBase* nimbusGiCls = fnStaticClass();
     if (!ac7::IsAObject(gameInst, nimbusGiCls)) {
         return nullptr;
@@ -324,7 +365,7 @@ void SafeForceRebuildLivePlayerInput() {
     if (!g_State.gameBase) {
         return;
     }
-    auto* engine = *reinterpret_cast<ac7::u8* const*>(g_State.gameBase + ac7::rva::g_Engine);
+    auto* engine = *reinterpret_cast<ac7::u8* const*>(g_State.gameBase + RvaEngine());
     if (!engine) {
         return;
     }
@@ -345,7 +386,7 @@ void SafeForceRebuildLivePlayerInput() {
         return;
     }
     const auto fnGetPC = reinterpret_cast<FnGetFirstPlayerController>(
-        g_State.gameBase + ac7::rva::GetFirstPlayerController);
+        g_State.gameBase + RvaGetFirstPC());
     auto* pc = static_cast<ac7::u8*>(fnGetPC(world, 0));
     if (!pc) {
         return;
@@ -355,7 +396,7 @@ void SafeForceRebuildLivePlayerInput() {
         return;
     }
     const auto fnRebuild = reinterpret_cast<FnForceRebuildingKeyMaps>(
-        g_State.gameBase + ac7::rva::UPlayerInput_ForceRebuildMaps);
+        g_State.gameBase + RvaForceRebuildMaps());
     fnRebuild(playerInput, false);
 }
 
@@ -447,7 +488,7 @@ void InvokeCustomMouseButtonDown(ac7::u8* winApp, ac7::i32 mouseButton) {
     }
     ac7::u8* dlg = winApp + ac7::kWinApp_CustomMouseButtonDelegate;
     const auto fnIsBound = reinterpret_cast<FnDelegateIsBound>(
-        g_State.gameBase + ac7::rva::FDelegate_IsBound);
+        g_State.gameBase + RvaDelegateIsBound());
     if (fnIsBound(dlg) == 0) {
         return;
     }
@@ -536,16 +577,16 @@ void __fastcall Hook_OnTrackTargetPressed(void* plane) {
         return;
     }
     const auto* p = static_cast<const ac7::u8*>(plane);
-    if (p[ac7::kPlane_bInputEnabled] == 0) {
+    if (p[OffPlaneInput()] == 0) {
         return;
     }
-    auto* tgt = *reinterpret_cast<ac7::u8* const*>(p + ac7::kPlane_TargetSelectionComp);
+    auto* tgt = *reinterpret_cast<ac7::u8* const*>(p + OffPlaneTgtSel());
     if (!tgt) {
         return;
     }
     auto* pLimit = reinterpret_cast<float*>(tgt + ac7::kTgtSel_SelectTargetTimeLim);
     ApplyHoldThresholdToComponent(tgt, pLimit);
-    *reinterpret_cast<float*>(tgt + ac7::kTgtSel_HoldTimer) = 0.0f;
+    *reinterpret_cast<float*>(tgt + OffTgtHoldTimer()) = 0.0f;
 }
 
 // Hook #3: FWindowsApplication::ProcessDeferredMessage (0x00A863F0)
@@ -655,7 +696,7 @@ bool RebuildBindingsNow(const char* trigger) {
     }
 
     const auto fnApply = reinterpret_cast<FnApplyKeyboardKeyAssign>(
-        g_State.gameBase + ac7::rva::Options_ApplyKeyboardKeyAssign);
+        g_State.gameBase + RvaApplyKeyboard());
     // Pass bForceRebuild=false and invoke SafeForceRebuildLivePlayerInput with full null checks.
     fnApply(options, true, false);
     SafeForceRebuildLivePlayerInput();
@@ -718,7 +759,11 @@ int __stdcall UnifiedTargetMnK_Init() {
 
     InitPaths(g_State.selfModule);
     OpenLog();
+#ifdef AC7_ENABLE_PORTABLE
+    LogInfo("=== UnifiedTargetMnK v%s (Portable) by %s initializing ===", kVersion, kAuthor);
+#else
     LogInfo("=== UnifiedTargetMnK v%s by %s initializing ===", kVersion, kAuthor);
+#endif
 
     if (LoadConfigFromDisk()) {
         LogInfo("Loaded UnifiedTargetMnK.ini.");
@@ -737,6 +782,89 @@ int __stdcall UnifiedTargetMnK_Init() {
         return 0;
     }
     LogInfo("Host executable @ %p (TimeDateStamp=0x%08X SizeOfImage=0x%08X).", base, stamp, imgSize);
+
+#ifdef AC7_ENABLE_PORTABLE
+    const utm::ResolvedSymbols resolved = utm::ResolveSymbolsHybrid(base, 0u, false);
+    if (!resolved.valid) {
+        LogInfo("ERROR: Portable resolver refused host executable (%s); 0 hooks installed.",
+            resolved.failReason ? resolved.failReason : "unknown");
+        return 0;
+    }
+    g_State.syms = resolved;
+    g_State.gameBase = base;
+    if (resolved.isFastPath) {
+        LogInfo("Verified Nov 2022 fast path (TDS=0x%08X Size=0x%08X).", stamp, imgSize);
+    } else {
+        LogInfo("Portable resolver matched Ace7Game.exe: BindKeys=0x%08X TrackPressed=0x%08X DeferredMsg=0x%08X FocusTick=0x%08X gKeyTable=0x%08X gEngine=0x%08X.",
+            resolved.optionsBindKeys, resolved.onTrackPressed, resolved.processDeferredMessage,
+            resolved.focusTargetTick, resolved.gKeyTable, resolved.gEngine);
+    }
+
+    if (!g_State.pool.InitNear(base, 6)) {
+        LogInfo("ERROR: NearTrampolinePool InitNear failed.");
+        return 0;
+    }
+    const auto discardAllPrepared = []() {
+        g_State.detFocusTargetTick.DiscardPrepared();
+        g_State.detProcessDeferredMsg.DiscardPrepared();
+        g_State.detTrackPressed.DiscardPrepared();
+        g_State.detBindKeys.DiscardPrepared();
+        g_State.pool.Destroy();
+    };
+    const bool okBind = resolved.isFastPath
+        ? g_State.detBindKeys.PrepareVerified(g_State.pool, base + resolved.optionsBindKeys, reinterpret_cast<void*>(&Hook_BindKeys), ac7::kPrologue_BindKeys, sizeof(ac7::kPrologue_BindKeys))
+        : g_State.detBindKeys.PrepareDynamic(g_State.pool, base + resolved.optionsBindKeys, reinterpret_cast<void*>(&Hook_BindKeys));
+    const bool okTrack = resolved.isFastPath
+        ? g_State.detTrackPressed.PrepareVerified(g_State.pool, base + resolved.onTrackPressed, reinterpret_cast<void*>(&Hook_OnTrackTargetPressed), ac7::kFullFn_OnTrackTargetPressed, 16u)
+        : g_State.detTrackPressed.PrepareDynamic(g_State.pool, base + resolved.onTrackPressed, reinterpret_cast<void*>(&Hook_OnTrackTargetPressed));
+    const bool okMsg = resolved.isFastPath
+        ? g_State.detProcessDeferredMsg.PrepareVerified(g_State.pool, base + resolved.processDeferredMessage, reinterpret_cast<void*>(&Hook_ProcessDeferredMessage), ac7::kPrologue_ProcessDeferredMessage, sizeof(ac7::kPrologue_ProcessDeferredMessage))
+        : g_State.detProcessDeferredMsg.PrepareDynamic(g_State.pool, base + resolved.processDeferredMessage, reinterpret_cast<void*>(&Hook_ProcessDeferredMessage));
+    const bool okFocus = resolved.isFastPath
+        ? g_State.detFocusTargetTick.PrepareVerified(g_State.pool, base + resolved.focusTargetTick, reinterpret_cast<void*>(&Hook_FocusTargetTick), ac7::kPrologue_FocusTargetTick, sizeof(ac7::kPrologue_FocusTargetTick))
+        : g_State.detFocusTargetTick.PrepareDynamic(g_State.pool, base + resolved.focusTargetTick, reinterpret_cast<void*>(&Hook_FocusTargetTick));
+
+    if (!okBind || !okTrack || !okMsg || !okFocus) {
+        LogInfo("ERROR: Failed preparing detours (bind=%d track=%d msg=%d focus=%d); aborting.",
+            okBind ? 1 : 0, okTrack ? 1 : 0, okMsg ? 1 : 0, okFocus ? 1 : 0);
+        discardAllPrepared();
+        return 0;
+    }
+    if (!g_State.pool.LockReadExec()) {
+        LogInfo("ERROR: VirtualProtect(PAGE_EXECUTE_READ) failed on trampoline pool; aborting.");
+        discardAllPrepared();
+        return 0;
+    }
+    const auto rollbackCommitted = []() {
+        g_State.detFocusTargetTick.Uninstall();
+        g_State.detFocusTargetTick.DiscardPrepared();
+        g_State.detProcessDeferredMsg.Uninstall();
+        g_State.detProcessDeferredMsg.DiscardPrepared();
+        g_State.detTrackPressed.Uninstall();
+        g_State.detTrackPressed.DiscardPrepared();
+        g_State.detBindKeys.Uninstall();
+        g_State.detBindKeys.DiscardPrepared();
+        g_State.hooksCount = 0;
+        g_State.pool.Destroy();
+    };
+    if (!g_State.detBindKeys.Commit() ||
+        !g_State.detTrackPressed.Commit() ||
+        !g_State.detProcessDeferredMsg.Commit() ||
+        !g_State.detFocusTargetTick.Commit())
+    {
+        LogInfo("ERROR: Failed committing hooks; rolling back.");
+        rollbackCommitted();
+        return 0;
+    }
+    g_State.hooksCount = 4;
+    g_State.active = true;
+    LogInfo("Installed 4 hooks (mode=%s): Options_BindKeys (0x%08X), APlayerPlane_OnTrackPressed (0x%08X), WinApp_ProcessDeferredMessage (0x%08X), UCameraFocusTarget_Tick (0x%08X).",
+        resolved.isFastPath ? "fast" : "portable",
+        resolved.optionsBindKeys, resolved.onTrackPressed,
+        resolved.processDeferredMessage, resolved.focusTargetTick);
+    LogInfo("=== UnifiedTargetMnK v%s active (tap Change Target = switch, hold = highlight/track) ===", kVersion);
+    return 1;
+#else
     if (!ac7::IsExpectedBuildPeInfo(stamp, imgSize)) {
         LogInfo("ERROR: Host executable does not match supported Nov 2022 Ace7Game.exe build (expected TimeDateStamp=0x%08X SizeOfImage=0x%08X); 0 hooks installed.",
             ac7::kExpectedTimeDateStamp, ac7::kExpectedSizeOfImage);
@@ -886,6 +1014,7 @@ int __stdcall UnifiedTargetMnK_Init() {
         ac7::rva::UCameraFocusTarget_Tick);
     LogInfo("=== UnifiedTargetMnK v%s active (tap Change Target = switch, hold = highlight/track) ===", kVersion);
     return 1;
+#endif
 }
 
 void __stdcall UnifiedTargetMnK_Shutdown() {

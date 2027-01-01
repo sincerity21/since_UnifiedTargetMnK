@@ -11,6 +11,11 @@
 
 #include "../src/ac7_offsets.h"
 #include "../src/config.h"
+#ifdef AC7_ENABLE_PORTABLE
+#include "../src/utm_resolver.h"
+#include "../src/portable/hde64_reloc.h"
+#include "../src/portable/trampoline_v2.h"
+#endif
 
 namespace {
 
@@ -347,6 +352,59 @@ void TestReferenceImage(const char* path) {
 
     std::printf("[PASS] ReferenceImageCheck: GUID, 4 hook signatures (15B + 32B + 16B + 19B) & 2 helper prologues verified.\n");
     ++g_Passed;
+
+#ifdef AC7_ENABLE_PORTABLE
+    {
+        kTestName = "ForcedPortableParityCheck";
+        const utm::ResolvedSymbols sym = utm::ResolveSymbolsHybrid(img.data(), img.size(), true);
+        CHECK(sym.valid && !sym.isFastPath);
+        CHECK(sym.focusTargetTick == ac7::rva::UCameraFocusTarget_Tick);
+        CHECK(sym.optionsBindKeys == ac7::rva::Options_BindKeys);
+        CHECK(sym.onTrackPressed == ac7::rva::APlayerPlane_OnTrackPressed);
+        CHECK(sym.processDeferredMessage == ac7::rva::WinApp_ProcessDeferredMessage);
+        CHECK(sym.applyKeyboardKeyAssign == ac7::rva::Options_ApplyKeyboardKeyAssign);
+        CHECK(sym.delegateIsBound == ac7::rva::FDelegate_IsBound);
+        CHECK(sym.nimbusGameInstStaticCls == ac7::rva::UNimbusGameInstance_StaticClass);
+        CHECK(sym.fmemoryFree == ac7::rva::FMemory_Free);
+        CHECK(sym.fnameToString == ac7::rva::FName_ToString);
+        CHECK(sym.getFirstPlayerController == ac7::rva::GetFirstPlayerController);
+        CHECK(sym.forceRebuildKeyMaps == ac7::rva::UPlayerInput_ForceRebuildMaps);
+        CHECK(sym.gKeyTable == ac7::rva::g_KeyTable);
+        CHECK(sym.gEngine == ac7::rva::g_Engine);
+        CHECK(sym.offPlaneInputEnabled == ac7::kPlane_bInputEnabled);
+        CHECK(sym.offPlaneTargetSel == ac7::kPlane_TargetSelectionComp);
+        CHECK(sym.offTgtSelHoldTimer == ac7::kTgtSel_HoldTimer);
+
+        // Verify HDE64 stealLen on all 4 hook entries.
+        const ac7::u32 hooks[4] = {
+            sym.focusTargetTick, sym.optionsBindKeys, sym.onTrackPressed, sym.processDeferredMessage
+        };
+        for (int i = 0; i < 4; ++i) {
+            std::size_t sl = 0u;
+            CHECK(ac7p::ComputeSafeStealLen(img.data() + hooks[i], 32u, 14u, 32u, sl) && sl >= 14u);
+        }
+
+        // Chained-hook simulation on body-anchored hooks (FocusTick, BindKeys, DeferredMsg).
+        const ac7::u32 bodyHooks[3] = { sym.focusTargetTick, sym.optionsBindKeys, sym.processDeferredMessage };
+        ac7::u8 saved[3][16];
+        for (int i = 0; i < 3; ++i) {
+            std::memcpy(saved[i], img.data() + bodyHooks[i], 16u);
+            ac7p::WriteAbsJump(img.data() + bodyHooks[i], reinterpret_cast<const void*>(0x123456789ABCDEF0ull));
+            img[bodyHooks[i] + 14u] = 0x90u;
+            img[bodyHooks[i] + 15u] = 0x90u;
+        }
+        const utm::ResolvedSymbols ch = utm::ResolveSymbolsHybrid(img.data(), img.size(), true);
+        CHECK(ch.valid &&
+              ch.focusTargetTick == ac7::rva::UCameraFocusTarget_Tick &&
+              ch.optionsBindKeys == ac7::rva::Options_BindKeys &&
+              ch.processDeferredMessage == ac7::rva::WinApp_ProcessDeferredMessage);
+        for (int i = 0; i < 3; ++i) {
+            std::memcpy(img.data() + bodyHooks[i], saved[i], 16u);
+        }
+        std::printf("[PASS] ForcedPortableParityCheck: 100%% match to Nov 2022 (13 RVAs + 3 offsets + chained-hook resilience).\n");
+        ++g_Passed;
+    }
+#endif
 }
 
 } // namespace
